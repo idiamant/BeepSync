@@ -2,6 +2,7 @@
   "name": "beep-sync-studio",
   "private": true,
   "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.14.0",
   "scripts": {

@@ -17,3 +17,8 @@
 pnpm install
 pnpm dev
 ```
+
+## License
+
+Released under the [MIT License](./LICENSE).
+
