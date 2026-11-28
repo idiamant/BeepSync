@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 584 160" fill="none">
+  <defs>
+    <linearGradient id="bs-main-grad" x1="12" y1="18" x2="132" y2="142" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="bs-pip-grad" x1="68" y1="68" x2="146" y2="138" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="bs-beep-grad" x1="28" y1="80" x2="138" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="50%" stop-color="#FACC15" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <filter id="bs-shadow" x="-15%" y="-15%" width="135%" height="135%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#020617" flood-opacity="0.55" />
+    </filter>
+  </defs>
+
+  <!-- Icon Mark: Main Video Frame + Synchronized PiP Frame + Golden Acoustic Beep Pulse -->
+  <g filter="url(#bs-shadow)">
+    <rect x="14" y="22" width="108" height="86" rx="20" fill="url(#bs-main-grad)" />
+    <rect x="16" y="24" width="104" height="82" rx="18" stroke="#E0F2FE" stroke-opacity="0.4" stroke-width="2" />
+
+    <rect x="66" y="68" width="80" height="68" rx="16" fill="#0B1120" fill-opacity="0.55" />
+    <rect x="68" y="70" width="78" height="66" rx="15" fill="url(#bs-pip-grad)" stroke="#FFFFFF" stroke-width="3" />
+
+    <path
+      d="M 28 74 L 46 74 L 54 56 L 63 96 L 73 36 L 83 114 L 93 48 L 102 94 L 110 74 L 132 74"
+      stroke="url(#bs-beep-grad)"
+      stroke-width="6.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="73" cy="36" r="5" fill="#FEF08A" />
+  </g>
+
+  <!-- Wordmark Pill Backing -->
+  <g filter="url(#bs-shadow)">
+    <rect x="162" y="40" width="406" height="80" rx="20" fill="#0F172A" fill-opacity="0.88" stroke="#334155" stroke-width="1.5" />
+    <text
+      x="184"
+      y="95"
+      font-family="system-ui, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif"
+      font-size="54"
+      font-weight="800"
+      letter-spacing="-1.5"
+      fill="#F8FAFC"
+    >beepsync</text>
+
+    <rect x="438" y="53" width="114" height="54" rx="13" fill="#FACC15" />
+    <text
+      x="495"
+      y="91"
+      text-anchor="middle"
+      font-family="system-ui, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif"
+      font-size="36"
+      font-weight="800"
+      letter-spacing="-0.5"
+      fill="#0F172A"
+    >.org</text>
+  </g>
+</svg>

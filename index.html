@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>beepsync.org — Video Overlay &amp; Audio Beep Sync</title>
+    <link rel="stylesheet" href="/src/styles/main.css" />
+  </head>
+  <body>
+    <div class="visually-hidden" role="status" aria-live="polite" id="sr-announcer"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <img
+          src="/favicon.svg"
+          alt="beepsync.org icon"
+          class="brand-logo-icon"
+          width="40"
+          height="40"
+        />
+        <div class="brand-text-wrap">
+          <div class="brand-wordmark">
+            <span class="brand-name">beepsync</span><span class="brand-tld">.org</span>
+          </div>
+          <p class="subtitle">Combine Main + Overlay clips aligned automatically by audio beep</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-ghost" id="btn-swap-clips" disabled>
+          ⇄ Swap Main &amp; Overlay
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace-grid">
+      <!-- Left / Center Stage & Timeline -->
+      <section class="studio-main" aria-label="Video preview and timeline">
+        <!-- Upload Dropzones -->
+        <div class="ingest-row">
+          <div class="clip-card" id="drop-main">
+            <div class="clip-card-header">
+              <span class="badge badge-main">1. Main Video</span>
+              <span class="clip-meta" id="meta-main">Background canvas &amp; timeline</span>
+            </div>
+            <div class="clip-card-body">
+              <span class="clip-filename" id="name-main">Drop video file or browse…</span>
+              <label class="btn btn-small" for="input-main">
+                Choose File
+                <input
+                  type="file"
+                  id="input-main"
+                  accept="video/*,.mp4,.mov,.webm,.mkv"
+                  class="visually-hidden-file"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div class="clip-card" id="drop-overlay">
+            <div class="clip-card-header">
+              <span class="badge badge-overlay">2. Overlay Video (PiP)</span>
+              <span class="clip-meta" id="meta-overlay">Placed on top &amp; synced by beep</span>
+            </div>
+            <div class="clip-card-body">
+              <span class="clip-filename" id="name-overlay">Drop video file or browse…</span>
+              <label class="btn btn-small" for="input-overlay">
+                Choose File
+                <input
+                  type="file"
+                  id="input-overlay"
+                  accept="video/*,.mp4,.mov,.webm,.mkv"
+                  class="visually-hidden-file"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Synchronized Composite Video Stage -->
+        <div class="stage-shell">
+          <div class="stage-wrap" id="stage-wrap">
+            <canvas id="stage-canvas" width="960" height="540"></canvas>
+
+            <!-- Empty state prompt -->
+            <div class="stage-empty" id="stage-empty">
+              <img
+                src="/beepsync-logo.svg"
+                alt="beepsync.org"
+                class="stage-empty-logo"
+                width="260"
+                height="71"
+              />
+              <p class="stage-empty-title">Drop two videos with a shared beep sound</p>
+              <p class="stage-empty-hint">
+                Everything runs 100% locally in your browser — your videos never leave your device.
+              </p>
+            </div>
+
+            <!-- Interactive Draggable + Resizable Overlay Manipulation Frame -->
+            <div class="pip-frame" id="pip-frame" hidden>
+              <button
+                type="button"
+                class="pip-drag-handle"
+                id="pip-drag-handle"
+                aria-label="Overlay position handle. Drag or use arrow keys to move; hold Shift for fine steps."
+                title="Drag or use Arrow keys to move overlay"
+              >
+                ⠿ Overlay
+              </button>
+              <button
+                type="button"
+                class="pip-resize-handle"
+                id="pip-resize-handle"
+                aria-label="Resize overlay width. Drag or use Left and Right arrow keys."
+                title="Drag corner to resize overlay"
+              ></button>
+            </div>
+
+            <!-- Interactive Draggable + Resizable Transparent Logo Frame -->
+            <div class="pip-frame logo-frame" id="logo-frame" hidden>
+              <button
+                type="button"
+                class="pip-drag-handle logo-drag-handle"
+                id="logo-drag-handle"
+                aria-label="Logo position handle. Drag or use arrow keys to move; hold Shift for fine steps."
+                title="Drag or use Arrow keys to move logo"
+              >
+                ✦ Logo
+              </button>
+              <button
+                type="button"
+                class="pip-resize-handle logo-resize-handle"
+                id="logo-resize-handle"
+                aria-label="Resize logo width."
+                title="Drag corner to resize logo"
+              ></button>
+            </div>
+          </div>
+
+          <!-- Transport Controls -->
+          <div class="transport-bar">
+            <div class="transport-left">
+              <button type="button" class="btn btn-primary btn-play" id="btn-play" disabled>
+                ▶ Play
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-small"
+                id="btn-jump-beep"
+                disabled
+                title="Jump playhead to detected beep"
+              >
+                ⌖ At Beep
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-small"
+                id="btn-verify-beep"
+                disabled
+                title="Play 3 seconds around the beep with both audio tracks audible"
+              >
+                🔊 Play 3s Sync Check
+              </button>
+            </div>
+
+            <div class="transport-time" id="time-readout">00:00.000 / 00:00.000</div>
+          </div>
+        </div>
+
+        <!-- Beep Sync Bar + Dual Aligned Waveforms -->
+        <div class="timeline-card">
+          <div class="sync-toolbar">
+            <div class="sync-status-group">
+              <span class="sync-pill" id="sync-badge">Waiting for clips</span>
+              <span class="sync-detail" id="sync-detail">
+                Upload both videos to automatically align their electronic beep.
+              </span>
+            </div>
+
+            <div class="sync-controls-group">
+              <span class="nudge-label">Fine offset:</span>
+              <button type="button" class="btn btn-tiny" data-nudge="-0.05" disabled>-50ms</button>
+              <button type="button" class="btn btn-tiny" data-nudge="-0.005" disabled>-5ms</button>
+              <button type="button" class="btn btn-tiny" data-nudge="0.005" disabled>+5ms</button>
+              <button type="button" class="btn btn-tiny" data-nudge="0.05" disabled>+50ms</button>
+              <button
+                type="button"
+                class="btn btn-tiny"
+                id="btn-pick-main-beep"
+                disabled
+                title="Click on the Main waveform to manually pick its beep spike"
+              >
+                Pick Main Beep
+              </button>
+              <button
+                type="button"
+                class="btn btn-tiny"
+                id="btn-pick-overlay-beep"
+                disabled
+                title="Click on the Overlay waveform to manually pick its beep spike"
+              >
+                Pick Overlay Beep
+              </button>
+              <button type="button" class="btn btn-tiny" id="btn-resync" disabled>
+                ↻ Auto-Sync
+              </button>
+            </div>
+          </div>
+
+          <div class="waveform-wrap">
+            <canvas id="timeline-canvas"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Inspector Controls -->
+      <aside class="inspector" aria-label="Editor controls">
+        <!-- 1. Overlay Placement -->
+        <section class="panel-section">
+          <h2>Overlay Placement</h2>
+          <p class="panel-hint">Drag directly on the video preview or snap to a preset:</p>
+
+          <div class="preset-grid" role="group" aria-label="Overlay position presets">
+            <button type="button" class="btn btn-tiny" data-corner="top-left">↖ Top-Left</button>
+            <button type="button" class="btn btn-tiny" data-corner="top-center">↑ Top-Center</button>
+            <button type="button" class="btn btn-tiny" data-corner="top-right">↗ Top-Right</button>
+            <button type="button" class="btn btn-tiny preset-center-span" data-corner="center">
+              ⊡ Center
+            </button>
+            <button type="button" class="btn btn-tiny" data-corner="bottom-left">
+              ↙ Bottom-Left
+            </button>
+            <button type="button" class="btn btn-tiny" data-corner="bottom-center">
+              ↓ Bottom-Center
+            </button>
+            <button type="button" class="btn btn-tiny" data-corner="bottom-right">
+              ↘ Bottom-Right
+            </button>
+          </div>
+
+          <div class="control-field">
+            <div class="field-header">
+              <label for="slider-size">Overlay Size</label>
+              <span class="field-val" id="val-size">32%</span>
+            </div>
+            <input
+              type="range"
+              id="slider-size"
+              min="10"
+              max="75"
+              step="1"
+              value="32"
+              aria-valuetext="32 percent of main width"
+            />
+          </div>
+
+          <div class="control-field">
+            <div class="field-header">
+              <label for="slider-radius">Corner Radius</label>
+              <span class="field-val" id="val-radius">16 px</span>
+            </div>
+            <input
+              type="range"
+              id="slider-radius"
+              min="0"
+              max="64"
+              step="2"
+              value="16"
+              aria-valuetext="16 pixels"
+            />
+          </div>
+
+          <div class="control-field">
+            <div class="field-header">
+              <label for="slider-border">Border Thickness</label>
+              <span class="field-val" id="val-border">3 px</span>
+            </div>
+            <input
+              type="range"
+              id="slider-border"
+              min="0"
+              max="14"
+              step="1"
+              value="3"
+              aria-valuetext="3 pixels"
+            />
+          </div>
+
+          <div class="control-field">
+            <div class="field-header">
+              <label for="slider-opacity">Overlay Opacity</label>
+              <span class="field-val" id="val-opacity">100%</span>
+            </div>
+            <input
+              type="range"
+              id="slider-opacity"
+              min="15"
+              max="100"
+              step="1"
+              value="100"
+              aria-valuetext="100 percent"
+            />
+          </div>
+
+          <div class="control-field">
+            <div class="field-header">
+              <label for="slider-brightness">Overlay Brightness</label>
+              <span class="field-val" id="val-brightness">100%</span>
+            </div>
+            <input
+              type="range"
+              id="slider-brightness"
+              min="55"
+              max="125"
+              step="1"
+              value="100"
+              aria-valuetext="100 percent"
+            />
+          </div>
+
+          <div class="inline-checks">
+            <label class="check-label" for="chk-shadow">
+              <input type="checkbox" id="chk-shadow" class="fallback-check" checked />
+              <span>Drop shadow</span>
+            </label>
+            <label class="color-label" for="input-border-color">
+              <span>Border</span>
+              <input type="color" id="input-border-color" value="#ffffff" />
+            </label>
+          </div>
+        </section>
+
+        <!-- 2. Transparent Logo Overlay -->
+        <section class="panel-section" id="logo-panel">
+          <h2>Logo Overlay</h2>
+          <p class="panel-hint">Add a transparent PNG/SVG/WebP photo as a logo watermark:</p>
+
+          <div class="logo-upload-box" id="drop-logo">
+            <span class="clip-filename" id="name-logo">No logo selected</span>
+            <div class="logo-upload-actions">
+              <label class="btn btn-tiny" for="input-logo">
+                Upload Photo
+                <input
+                  type="file"
+                  id="input-logo"
+                  accept="image/png,image/webp,image/svg+xml,image/*"
+                  class="visually-hidden-file"
+                />
+              </label>
+              <button type="button" class="btn btn-tiny" id="btn-use-brand-logo">
+                beepsync.org Logo
+              </button>
+              <button type="button" class="btn btn-tiny btn-ghost" id="btn-clear-logo" hidden>
+                ✕ Remove
+              </button>
+            </div>
+          </div>
+
+          <div id="logo-controls-wrap" class="logo-controls-wrap" hidden>
+            <div class="export-row">
+              <label for="select-logo-anchor">Locate on top of</label>
+              <select id="select-logo-anchor">
+                <option value="main" selected>Main Video</option>
+                <option value="overlay">Overlay Video (PiP)</option>
+              </select>
+            </div>
+
+            <div class="preset-grid" role="group" aria-label="Logo position presets">
+              <button type="button" class="btn btn-tiny" data-logo-corner="top-left">
+                ↖ Top-Left
+              </button>
+              <button type="button" class="btn btn-tiny" data-logo-corner="top-center">
+                ↑ Top-Center
+              </button>
+              <button type="button" class="btn btn-tiny" data-logo-corner="top-right">
+                ↗ Top-Right
+              </button>
+              <button
+                type="button"
+                class="btn btn-tiny preset-center-span"
+                data-logo-corner="center"
+              >
+                ⊡ Center
+              </button>
+              <button type="button" class="btn btn-tiny" data-logo-corner="bottom-left">
+                ↙ Bottom-Left
+              </button>
+              <button type="button" class="btn btn-tiny" data-logo-corner="bottom-center">
+                ↓ Bottom-Center
+              </button>
+              <button type="button" class="btn btn-tiny" data-logo-corner="bottom-right">
+                ↘ Bottom-Right
+              </button>
+            </div>
+
+            <div class="control-field">
+              <div class="field-header">
+                <label for="slider-logo-size">Logo Size</label>
+                <span class="field-val" id="val-logo-size">40%</span>
+              </div>
+              <input
+                type="range"
+                id="slider-logo-size"
+                min="4"
+                max="75"
+                step="1"
+                value="40"
+                aria-valuetext="40 percent"
+              />
+            </div>
+
+            <div class="control-field">
+              <div class="field-header">
+                <label for="slider-logo-opacity">Logo Opacity</label>
+                <span class="field-val" id="val-logo-opacity">90%</span>
+              </div>
+              <input
+                type="range"
+                id="slider-logo-opacity"
+                min="10"
+                max="100"
+                step="5"
+                value="90"
+                aria-valuetext="90 percent"
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Timeline Trim -->
+        <section class="panel-section">
+          <h2>Timeline Trim</h2>
+          <div class="mode-pills" role="radiogroup" aria-label="Trim mode">
+            <button type="button" class="mode-pill active" data-trim-mode="full-main">
+              Full Main
+            </button>
+            <button type="button" class="mode-pill" data-trim-mode="overlap-only">
+              Overlap Only
+            </button>
+            <button type="button" class="mode-pill" data-trim-mode="from-beep">
+              From Beep
+            </button>
+            <button type="button" class="mode-pill" data-trim-mode="custom">
+              Custom
+            </button>
+          </div>
+
+          <div class="trim-inputs">
+            <div class="time-box">
+              <label for="input-trim-start">Start (mm:ss.ms)</label>
+              <input type="text" id="input-trim-start" value="00:00.000" disabled />
+            </div>
+            <div class="time-box">
+              <label for="input-trim-end">End (mm:ss.ms)</label>
+              <input type="text" id="input-trim-end" value="00:00.000" disabled />
+            </div>
+          </div>
+          <p class="panel-subnote" id="trim-summary">Output duration: —</p>
+        </section>
+
+        <!-- 4. Audio Mixer -->
+        <section class="panel-section">
+          <h2>Audio Mixer</h2>
+
+          <div class="mixer-channel">
+            <div class="field-header">
+              <label class="check-label" for="chk-audio-main">
+                <input type="checkbox" id="chk-audio-main" class="fallback-check" checked />
+                <span>Main Video Audio</span>
+              </label>
+              <span class="field-val" id="val-vol-main">100%</span>
+            </div>
+            <input
+              type="range"
+              id="slider-vol-main"
+              min="0"
+              max="150"
+              step="5"
+              value="100"
+              aria-label="Main video audio volume"
+              aria-valuetext="100 percent"
+            />
+          </div>
+
+          <div class="mixer-channel">
+            <div class="field-header">
+              <label class="check-label" for="chk-audio-overlay">
+                <input type="checkbox" id="chk-audio-overlay" class="fallback-check" />
+                <span>Overlay Video Audio</span>
+              </label>
+              <span class="field-val" id="val-vol-overlay">Muted</span>
+            </div>
+            <input
+              type="range"
+              id="slider-vol-overlay"
+              min="0"
+              max="150"
+              step="5"
+              value="80"
+              aria-label="Overlay video audio volume"
+              aria-valuetext="Muted"
+            />
+          </div>
+        </section>
+
+        <!-- 5. Export Combined MP4 -->
+        <section class="panel-section export-section">
+          <h2>Export MP4</h2>
+
+          <div class="export-row">
+            <label for="select-resolution">Output Resolution</label>
+            <select id="select-resolution">
+              <option value="original">Original (Match Main)</option>
+              <option value="1080p" selected>Up to 1080p HD</option>
+              <option value="720p">720p Fast Share</option>
+            </select>
+          </div>
+
+          <label class="check-label" for="chk-hdr-tonemap">
+            <input type="checkbox" id="chk-hdr-tonemap" class="fallback-check" checked />
+            <span>Auto tone-map HDR / Dolby Vision to SDR</span>
+          </label>
+
+          <button type="button" class="btn btn-export" id="btn-export" disabled>
+            Export Combined MP4
+          </button>
+
+          <div class="export-progress-box" id="export-progress-box" hidden>
+            <div class="field-header">
+              <span id="export-progress-label">Rendering MP4…</span>
+              <span class="field-val" id="export-progress-pct">0%</span>
+            </div>
+            <progress
+              id="export-progress"
+              max="100"
+              value="0"
+              aria-labelledby="export-progress-label"
+            ></progress>
+            <button type="button" class="btn btn-ghost btn-small" id="btn-cancel-export">
+              Cancel Export
+            </button>
+          </div>
+
+          <div class="export-ready-box" id="export-ready-box" hidden>
+            <p class="export-ready-msg" id="export-ready-msg">MP4 Ready!</p>
+            <video
+              id="exported-preview-video"
+              class="exported-preview-video"
+              controls
+              playsinline
+              webkit-playsinline
+            ></video>
+            <div class="export-actions-row">
+              <a class="btn btn-download" id="link-download-mp4" download="combined-synced.mp4">
+                ⬇ Download .mp4
+              </a>
+              <button type="button" class="btn btn-secondary" id="btn-share-mp4" hidden>
+                📤 Share / Save Video
+              </button>
+            </div>
+          </div>
+
+          <p class="error-banner" id="error-banner" hidden></p>
+        </section>
+      </aside>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
