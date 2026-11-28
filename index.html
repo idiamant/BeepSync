@@ -570,7 +570,13 @@
 
     <footer class="site-footer">
       <div class="footer-inner">
-        <span><strong>beepsync.org</strong> · 100% local in-browser video sync · MIT License</span>
+        <div class="footer-left">
+          <span><strong>beepsync.org</strong> · 100% local in-browser video sync · MIT License</span>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <button type="button" class="footer-link-btn" id="btn-privacy-terms">
+            Privacy &amp; Terms
+          </button>
+        </div>
         <a
           href="https://github.com/idiamant/BeepSync"
           target="_blank"
@@ -592,6 +598,55 @@
         </a>
       </div>
     </footer>
+
+    <dialog id="privacy-terms-dialog" closedby="any" aria-labelledby="privacy-terms-title">
+      <div class="legal-dialog-content">
+        <header class="legal-dialog-header">
+          <h1 id="privacy-terms-title">Privacy Policy &amp; Terms of Use</h1>
+        </header>
+
+        <div class="legal-dialog-body">
+          <h2>Privacy — Zero Uploads, 100% On-Device</h2>
+          <ul>
+            <li>
+              <strong>Your media stays on your device:</strong> All video decoding, audio beep
+              detection, overlay compositing, and MP4 encoding run entirely inside your web browser
+              using Web Audio and WebCodecs APIs. Your videos, audio tracks, and logo images are
+              never uploaded, transmitted, or stored on any server.
+            </li>
+            <li>
+              <strong>No tracking or cookies:</strong> <code>beepsync.org</code> does not set
+              tracking cookies, run third-party ad scripts, or collect personal data. The static
+              site is hosted on GitHub Pages, which may process standard HTTP access logs (such as
+              IP address) to serve the webpage assets.
+            </li>
+          </ul>
+
+          <h2>Terms of Use</h2>
+          <ul>
+            <li>
+              <strong>Free &amp; Open-Source ("AS IS"):</strong> Provided free of charge under the
+              <a
+                href="https://github.com/idiamant/BeepSync/blob/main/LICENSE"
+                target="_blank"
+                rel="noopener noreferrer"
+                >MIT License</a
+              >
+              without warranties of any kind. Always keep backups of your original camera recordings.
+            </li>
+            <li>
+              <strong>Your Content Responsibility:</strong> Because processing happens locally in
+              your browser, you retain full ownership of and responsibility for all videos, audio,
+              and logos you combine and export.
+            </li>
+          </ul>
+        </div>
+
+        <form method="dialog" class="legal-dialog-footer">
+          <button type="submit" class="btn btn-primary btn-small" autofocus>Close</button>
+        </form>
+      </div>
+    </dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

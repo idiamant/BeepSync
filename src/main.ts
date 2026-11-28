@@ -123,6 +123,8 @@ const exportedPreviewVideo = document.getElementById('exported-preview-video') a
 const linkDownloadMp4 = document.getElementById('link-download-mp4') as HTMLAnchorElement;
 const btnShareMp4 = document.getElementById('btn-share-mp4') as HTMLButtonElement;
 const errorBanner = document.getElementById('error-banner')!;
+const btnPrivacyTerms = document.getElementById('btn-privacy-terms') as HTMLButtonElement;
+const privacyTermsDialog = document.getElementById('privacy-terms-dialog') as HTMLDialogElement;
 
 // Application State
 let mainClip: VideoClipInfo | null = null;
@@ -987,6 +989,33 @@ btnShareMp4.addEventListener('click', async () => {
     }
   }
 });
+
+// Privacy & Terms modal dialog + light-dismiss fallback for browsers without <dialog closedby>
+btnPrivacyTerms.addEventListener('click', () => {
+  privacyTermsDialog.showModal();
+});
+
+privacyTermsDialog.addEventListener('close', () => {
+  privacyTermsDialog.returnValue = '';
+});
+
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const isOutsideDialog = (e: PointerEvent, dialog: HTMLDialogElement) => {
+    const r = dialog.getBoundingClientRect();
+    return (
+      e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
+    );
+  };
+  let pressedOutside = false;
+  privacyTermsDialog.addEventListener('pointerdown', (e) => {
+    pressedOutside = isOutsideDialog(e, privacyTermsDialog);
+  });
+  privacyTermsDialog.addEventListener('pointerup', (e) => {
+    if (pressedOutside && isOutsideDialog(e, privacyTermsDialog)) {
+      privacyTermsDialog.close();
+    }
+  });
+}
 
 // Initial render + load default beepsync.org logo (40% width, Top-Right, removable)
 timeline.draw();

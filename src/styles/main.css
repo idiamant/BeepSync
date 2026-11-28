@@ -1096,6 +1096,34 @@ progress::-moz-progress-bar {
   color: var(--text-muted);
 }
 
+.footer-left {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.footer-link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--brand-color);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.footer-link-btn:hover {
+  filter: brightness(1.12);
+}
+
+.footer-link-btn:focus-visible {
+  outline: 2px solid var(--brand-color);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
 .footer-github-link {
   display: inline-flex;
   align-items: center;
@@ -1113,5 +1141,73 @@ progress::-moz-progress-bar {
 .footer-github-link:hover {
   border-color: var(--brand-color);
   filter: brightness(1.06);
+}
+
+/* Native Legal Modal Dialog */
+dialog:modal {
+  overscroll-behavior: contain;
+  max-width: min(560px, calc(100vw - 2rem));
+  width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.9rem;
+  padding: 0;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 20px 50px rgb(0 0 0 / 0.45);
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgb(2 6 23 / 0.62);
+  backdrop-filter: blur(3px);
+}
+
+.legal-dialog-content {
+  padding: 1.15rem 1.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.legal-dialog-header h1 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.legal-dialog-body {
+  font-size: 0.83rem;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+
+.legal-dialog-body h2 {
+  margin: 0.7rem 0 0.35rem;
+  font-size: 0.88rem;
+  color: var(--text-primary);
+}
+
+.legal-dialog-body h2:first-child {
+  margin-top: 0;
+}
+
+.legal-dialog-body ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.legal-dialog-body a {
+  color: var(--brand-color);
+}
+
+.legal-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--border-subtle);
 }
 
