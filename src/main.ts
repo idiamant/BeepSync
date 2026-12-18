@@ -3,6 +3,17 @@ import { snapBeepNearTimestamp, synchronizeByBeep } from './audio/beepSync';
 import { loadVideoClipInfo } from './audio/mediaLoader';
 import { exportCombinedMp4 } from './export/mp4Exporter';
 import {
+  clearSavedWorkspaceSession,
+  initPageLifecycleSessionPolicy,
+  loadFullWorkspaceSession,
+  type PersistedWorkspaceSettings,
+  saveSessionClipFile,
+  saveSessionCustomLogo,
+  saveSessionExportedMp4,
+  saveSessionSettings,
+  setExportInProgressMarker,
+} from './storage/sessionStore';
+import {
   computeTrimRangeForMode,
   formatTimestamp,
   parseTimestampInput,
@@ -11,10 +22,12 @@ import type {
   AudioMixSettings,
   CornerPreset,
   ExportResolution,
+  GunshotSensitivity,
   LogoAnchorTarget,
   LogoOverlayInfo,
   LogoPlacement,
   OverlayPlacement,
+  ShotTimerPosition,
   SyncResult,
   TrimMode,
   TrimSettings,
@@ -24,9 +37,57 @@ import { applyCornerPreset, applyLogoPreset } from './ui/compositorDraw';
 import { StageController } from './ui/stageController';
 import { type PickBeepTarget, WaveformTimeline } from './ui/waveformTimeline';
 
+const DEFAULT_OVERLAY_PRESET: CornerPreset = 'top-center';
+const DEFAULT_LOGO_PRESET: CornerPreset = 'bottom-left';
+const DEFAULT_SHOT_TIMER_POS: ShotTimerPosition = 'bottom-right';
+const DEFAULT_SHOT_TIMER_SENSITIVITY: GunshotSensitivity = 'normal';
+
+function createDefaultPlacement(): OverlayPlacement {
+  return {
+    x: 0.25,
+    y: 0.03,
+    widthRatio: 0.5,
+    borderRadius: 16,
+    borderWidth: 3,
+    borderColor: '#ffffff',
+    opacity: 1,
+    brightness: 1,
+    shadow: true,
+  };
+}
+
+function createDefaultLogoPlacement(): LogoPlacement {
+  return {
+    anchor: 'main',
+    x: 0.03,
+    y: 0.85,
+    widthRatio: 0.4,
+    opacity: 0.9,
+  };
+}
+
+function createDefaultTrimSettings(): TrimSettings {
+  return {
+    mode: 'full-main',
+    start: 0,
+    end: 0,
+    beepPreRoll: 0.5,
+  };
+}
+
+function createDefaultAudioMix(): AudioMixSettings {
+  return {
+    mainEnabled: true,
+    mainVolume: 1.0,
+    overlayEnabled: false,
+    overlayVolume: 0.8,
+  };
+}
+
 // DOM Elements
 const announcer = document.getElementById('sr-announcer')!;
 const btnSwapClips = document.getElementById('btn-swap-clips') as HTMLButtonElement;
+const btnStartOver = document.getElementById('btn-start-over') as HTMLButtonElement;
 
 const dropMain = document.getElementById('drop-main')!;
 const dropOverlay = document.getElementById('drop-overlay')!;
@@ -111,7 +172,15 @@ const valVolOverlay = document.getElementById('val-vol-overlay')!;
 
 const selectResolution = document.getElementById('select-resolution') as HTMLSelectElement;
 const chkHdrTonemap = document.getElementById('chk-hdr-tonemap') as HTMLInputElement;
+const chkShotTimer = document.getElementById('chk-shot-timer') as HTMLInputElement;
+const shotTimerOptionsRow = document.getElementById('shot-timer-options')!;
+const selectShotTimerPos = document.getElementById('select-shot-timer-pos') as HTMLSelectElement;
+const selectShotTimerSensitivity = document.getElementById(
+  'select-shot-timer-sensitivity',
+) as HTMLSelectElement;
 const btnExport = document.getElementById('btn-export') as HTMLButtonElement;
+const exportFloatingBanner = document.getElementById('export-floating-banner')!;
+const exportFloatingPct = document.getElementById('export-floating-pct')!;
 const exportProgressBox = document.getElementById('export-progress-box')!;
 const exportProgressLabel = document.getElementById('export-progress-label')!;
 const exportProgressPct = document.getElementById('export-progress-pct')!;
@@ -131,51 +200,33 @@ let mainClip: VideoClipInfo | null = null;
 let overlayClip: VideoClipInfo | null = null;
 let logoClip: LogoOverlayInfo | null = null;
 let logoOwnedBlobUrl: string | null = null;
+let logoMode: 'brand' | 'custom' | 'none' = 'brand';
 let syncResult: SyncResult | null = null;
 let pickTarget: PickBeepTarget = 'none';
 let activeBeepCheckStop: (() => void) | null = null;
 let exportAbortController: AbortController | null = null;
 let currentDownloadUrl: string | null = null;
 let currentExportFile: File | null = null;
+let isRestoringOrResetting = false;
 
-let placement: OverlayPlacement = {
-  x: 0.65,
-  y: 0.62,
-  widthRatio: 0.32,
-  borderRadius: 16,
-  borderWidth: 3,
-  borderColor: '#ffffff',
-  opacity: 1,
-  brightness: 1,
-  shadow: true,
-};
+let activeOverlayPreset: CornerPreset | null = DEFAULT_OVERLAY_PRESET;
+let placement: OverlayPlacement = createDefaultPlacement();
 
-let activeLogoPreset: CornerPreset | null = 'top-right';
+let activeLogoPreset: CornerPreset | null = DEFAULT_LOGO_PRESET;
+let logoPlacement: LogoPlacement = createDefaultLogoPlacement();
 
-let logoPlacement: LogoPlacement = {
-  anchor: 'main',
-  x: 0.57,
-  y: 0.03,
-  widthRatio: 0.4,
-  opacity: 0.9,
-};
-
-let trimSettings: TrimSettings = {
-  mode: 'full-main',
-  start: 0,
-  end: 0,
-  beepPreRoll: 0.5,
-};
-
-let audioMix: AudioMixSettings = {
-  mainEnabled: true,
-  mainVolume: 1.0,
-  overlayEnabled: false,
-  overlayVolume: 0.8,
-};
+let trimSettings: TrimSettings = createDefaultTrimSettings();
+let audioMix: AudioMixSettings = createDefaultAudioMix();
 
 let announceTimer = 0;
 function announce(message: string): void {
+  const docWithAriaNotify = document as Document & {
+    ariaNotify?: (announcement: string) => void;
+  };
+  if (typeof docWithAriaNotify.ariaNotify === 'function') {
+    docWithAriaNotify.ariaNotify(message);
+    return;
+  }
   window.clearTimeout(announceTimer);
   announcer.textContent = message;
   announceTimer = window.setTimeout(() => {
@@ -183,15 +234,58 @@ function announce(message: string): void {
   }, 1400);
 }
 
+let activeWakeLock: WakeLockSentinel | null = null;
+async function requestExportWakeLock(): Promise<void> {
+  try {
+    if ('wakeLock' in navigator && document.visibilityState === 'visible') {
+      activeWakeLock = await navigator.wakeLock.request('screen');
+    }
+  } catch {
+    activeWakeLock = null;
+  }
+}
+
+async function releaseExportWakeLock(): Promise<void> {
+  try {
+    await activeWakeLock?.release();
+  } catch {
+    // Ignore release errors
+  } finally {
+    activeWakeLock = null;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && exportAbortController) {
+    void requestExportWakeLock();
+  }
+});
+
 function syncRangeInputCssVars(slider: HTMLInputElement): void {
   slider.style.setProperty('--attr-min', slider.min || '0');
   slider.style.setProperty('--attr-max', slider.max || '100');
   slider.style.setProperty('--control-value', slider.value);
 }
 
+function refreshAllSliderCssVars(): void {
+  for (const slider of document.querySelectorAll<HTMLInputElement>('input[type="range"]')) {
+    syncRangeInputCssVars(slider);
+  }
+}
+
 for (const slider of document.querySelectorAll<HTMLInputElement>('input[type="range"]')) {
   syncRangeInputCssVars(slider);
   slider.addEventListener('input', () => syncRangeInputCssVars(slider));
+}
+
+function updateStartOverButtonState(): void {
+  btnStartOver.disabled = !(
+    mainClip ||
+    overlayClip ||
+    currentDownloadUrl ||
+    logoMode !== 'brand' ||
+    chkShotTimer.checked
+  );
 }
 
 // Controllers
@@ -217,16 +311,20 @@ const stage = new StageController(
     },
     onPlacementChange: (next, announceLabel) => {
       placement = next;
+      if (announceLabel && announceLabel.startsWith('Overlay moved')) {
+        activeOverlayPreset = null;
+      }
       const pct = Math.round(next.widthRatio * 100);
       sliderSize.value = String(pct);
       sliderSize.setAttribute('aria-valuetext', `${pct} percent of main width`);
       valSize.textContent = `${pct}%`;
       syncRangeInputCssVars(sliderSize);
       if (announceLabel) announce(announceLabel);
+      schedulePersistSettings();
     },
     onLogoPlacementChange: (next, announceLabel) => {
       logoPlacement = next;
-      if (announceLabel === 'Logo moved') {
+      if (announceLabel && announceLabel.startsWith('Logo moved')) {
         activeLogoPreset = null;
       }
       const pct = Math.round(next.widthRatio * 100);
@@ -235,6 +333,7 @@ const stage = new StageController(
       valLogoSize.textContent = `${pct}%`;
       syncRangeInputCssVars(sliderLogoSize);
       if (announceLabel) announce(announceLabel);
+      schedulePersistSettings();
     },
   },
 );
@@ -242,6 +341,7 @@ const stage = new StageController(
 const timeline = new WaveformTimeline(timelineCanvas, {
   onSeek: (tMain) => {
     stage.seek(tMain);
+    schedulePersistSettings();
   },
   onCustomTrimChange: (start, end) => {
     trimSettings = computeTrimRangeForMode('custom', getTimelineBounds(), {
@@ -250,6 +350,7 @@ const timeline = new WaveformTimeline(timelineCanvas, {
       end,
     });
     refreshTrimUI();
+    schedulePersistSettings();
   },
   onManualPickBeep: (target, approxClipTime) => {
     if (!mainClip || !overlayClip || !syncResult) return;
@@ -279,8 +380,47 @@ const timeline = new WaveformTimeline(timelineCanvas, {
     setPickMode('none');
     applyUpdatedSync(true);
     announce(`Updated ${target} beep timestamp`);
+    schedulePersistSettings(true);
   },
 });
+
+function buildCurrentSettingsSnapshot(): PersistedWorkspaceSettings {
+  return {
+    updatedAt: Date.now(),
+    syncResult,
+    placement,
+    activeOverlayPreset,
+    logoPlacement,
+    activeLogoPreset,
+    logoMode,
+    trimSettings,
+    audioMix,
+    resolution: selectResolution.value as ExportResolution,
+    toneMapHdr: chkHdrTonemap.checked,
+    shotTimer: {
+      enabled: chkShotTimer.checked,
+      position: selectShotTimerPos.value as ShotTimerPosition,
+      sensitivity: selectShotTimerSensitivity.value as GunshotSensitivity,
+    },
+    playheadTime: stage.getCurrentTime(),
+  };
+}
+
+let persistTimer = 0;
+function schedulePersistSettings(immediate = false): void {
+  updateStartOverButtonState();
+  if (isRestoringOrResetting) return;
+  window.clearTimeout(persistTimer);
+  if (immediate) {
+    void saveSessionSettings(buildCurrentSettingsSnapshot());
+    return;
+  }
+  persistTimer = window.setTimeout(() => {
+    if (!isRestoringOrResetting) {
+      void saveSessionSettings(buildCurrentSettingsSnapshot());
+    }
+  }, 220);
+}
 
 function getTimelineBounds() {
   return {
@@ -299,6 +439,44 @@ function showError(msg: string | null): void {
     errorBanner.hidden = false;
     errorBanner.textContent = msg;
   }
+}
+
+function clearExportResultUI(deletePersisted = true): void {
+  exportedPreviewVideo.pause();
+  exportedPreviewVideo.removeAttribute('src');
+  exportedPreviewVideo.load();
+  if (currentDownloadUrl) {
+    URL.revokeObjectURL(currentDownloadUrl);
+    currentDownloadUrl = null;
+  }
+  currentExportFile = null;
+  linkDownloadMp4.removeAttribute('href');
+  btnShareMp4.hidden = true;
+  exportReadyBox.hidden = true;
+  if (deletePersisted && !isRestoringOrResetting) {
+    void saveSessionExportedMp4(null);
+  }
+  updateStartOverButtonState();
+}
+
+function presentExportedMp4Blob(blob: Blob, outFileName: string, readyMessage: string): void {
+  clearExportResultUI(false);
+  currentDownloadUrl = URL.createObjectURL(blob);
+  currentExportFile = new File([blob], outFileName, { type: 'video/mp4' });
+
+  linkDownloadMp4.href = currentDownloadUrl;
+  linkDownloadMp4.download = outFileName;
+  exportedPreviewVideo.src = currentDownloadUrl;
+  exportedPreviewVideo.load();
+
+  const canShareFile =
+    typeof navigator.canShare === 'function' &&
+    navigator.canShare({ files: [currentExportFile] });
+  btnShareMp4.hidden = !canShareFile;
+
+  exportReadyMsg.textContent = readyMessage;
+  exportReadyBox.hidden = false;
+  updateStartOverButtonState();
 }
 
 function formatClipMeta(clip: VideoClipInfo): string {
@@ -330,7 +508,10 @@ async function ingestClip(slot: 'main' | 'overlay', file: File): Promise<void> {
     metaEl.textContent = formatClipMeta(info);
     cardEl.classList.add('loaded');
 
+    clearExportResultUI(true);
     onClipsUpdated(true);
+    void saveSessionClipFile(slot, file);
+    schedulePersistSettings(true);
   } catch (err) {
     labelEl.textContent = 'Failed to load file';
     showError(err instanceof Error ? err.message : 'Could not decode video file.');
@@ -341,7 +522,7 @@ async function loadLogoFromUrl(
   url: string,
   displayName: string,
   ownedBlob: boolean,
-  preset: CornerPreset = 'top-right',
+  preset: CornerPreset | null = DEFAULT_LOGO_PRESET,
   silent = false,
 ): Promise<void> {
   showError(null);
@@ -376,34 +557,43 @@ async function loadLogoFromUrl(
   logoControlsWrap.hidden = false;
 
   stage.setLogoClip(logoClip);
-  activeLogoPreset = preset;
-  logoPlacement = applyLogoPreset(
-    preset,
-    stageCanvas.width,
-    stageCanvas.height,
-    stage.getOverlayAspect(),
-    placement,
-    stage.getLogoAspect(),
-    logoPlacement,
-  );
+  if (preset) {
+    activeLogoPreset = preset;
+    logoPlacement = applyLogoPreset(
+      preset,
+      stageCanvas.width,
+      stageCanvas.height,
+      stage.getOverlayAspect(),
+      placement,
+      stage.getLogoAspect(),
+      logoPlacement,
+    );
+  }
   stage.setLogoPlacement(logoPlacement);
   if (!silent) {
     announce(`Loaded logo ${displayName}`);
   }
 }
 
-function clearLogoOverlay(): void {
+function clearLogoOverlay(silent = false): void {
   if (logoOwnedBlobUrl) {
     URL.revokeObjectURL(logoOwnedBlobUrl);
     logoOwnedBlobUrl = null;
   }
   logoClip = null;
+  logoMode = 'none';
   nameLogo.textContent = 'No logo selected';
   btnClearLogo.hidden = true;
   logoControlsWrap.hidden = true;
   stageEmpty.hidden = Boolean(mainClip);
   stage.setLogoClip(null);
-  announce('Removed logo overlay');
+  if (!isRestoringOrResetting) {
+    void saveSessionCustomLogo(null);
+    schedulePersistSettings(true);
+  }
+  if (!silent) {
+    announce('Removed logo overlay');
+  }
 }
 
 function resampleMonoLinear(pcm: Float32Array, fromRate: number, toRate: number): Float32Array {
@@ -453,13 +643,31 @@ function runAutoBeepSync(): void {
   applyUpdatedSync(true);
 }
 
+function syncToolbarControlsState(): void {
+  const hasBoth = Boolean(mainClip && overlayClip);
+  btnPlay.disabled = !mainClip;
+  btnSwapClips.disabled = !hasBoth;
+  btnExport.disabled = !hasBoth;
+  btnJumpBeep.disabled = !hasBoth;
+  btnVerifyBeep.disabled = !hasBoth;
+  btnPickMainBeep.disabled = !hasBoth;
+  btnPickOverlayBeep.disabled = !hasBoth;
+  btnResync.disabled = !hasBoth;
+  inputTrimStart.disabled = !mainClip;
+  inputTrimEnd.disabled = !mainClip;
+  for (const b of nudgeButtons) b.disabled = !hasBoth;
+  updateStartOverButtonState();
+}
+
 function onClipsUpdated(autoSnapCorner: boolean): void {
   stageEmpty.hidden = Boolean(mainClip);
   stage.setClips(mainClip, overlayClip);
 
   if (mainClip && overlayClip && autoSnapCorner) {
+    const targetPreset = activeOverlayPreset ?? DEFAULT_OVERLAY_PRESET;
+    activeOverlayPreset = targetPreset;
     placement = applyCornerPreset(
-      'bottom-right',
+      targetPreset,
       stageCanvas.width,
       stageCanvas.height,
       stage.getOverlayAspect(),
@@ -482,20 +690,9 @@ function onClipsUpdated(autoSnapCorner: boolean): void {
     stage.setLogoPlacement(logoPlacement);
   }
 
-  const hasBoth = Boolean(mainClip && overlayClip);
-  btnPlay.disabled = !mainClip;
-  btnSwapClips.disabled = !hasBoth;
-  btnExport.disabled = !hasBoth;
-  btnJumpBeep.disabled = !hasBoth;
-  btnVerifyBeep.disabled = !hasBoth;
-  btnPickMainBeep.disabled = !hasBoth;
-  btnPickOverlayBeep.disabled = !hasBoth;
-  btnResync.disabled = !hasBoth;
-  inputTrimStart.disabled = !mainClip;
-  inputTrimEnd.disabled = !mainClip;
-  for (const b of nudgeButtons) b.disabled = !hasBoth;
+  syncToolbarControlsState();
 
-  if (hasBoth) {
+  if (mainClip && overlayClip) {
     runAutoBeepSync();
   } else if (mainClip) {
     trimSettings = computeTrimRangeForMode(trimSettings.mode, getTimelineBounds(), trimSettings);
@@ -544,10 +741,73 @@ function refreshTrimUI(): void {
   inputTrimStart.value = formatTimestamp(trimSettings.start);
   inputTrimEnd.value = formatTimestamp(trimSettings.end);
   const outDur = Math.max(0, trimSettings.end - trimSettings.start);
-  trimSummary.textContent = `Output duration: ${outDur.toFixed(2)}s (${formatTimestamp(trimSettings.start, false)} → ${formatTimestamp(trimSettings.end, false)})`;
+  trimSummary.textContent =
+    mainClip
+      ? `Output duration: ${outDur.toFixed(2)}s (${formatTimestamp(trimSettings.start, false)} → ${formatTimestamp(trimSettings.end, false)})`
+      : 'Output duration: —';
 
   stage.setTrim(trimSettings);
   timeline.setState({ trim: trimSettings });
+}
+
+function applyInspectorDomFromState(): void {
+  const sizePct = Math.round(placement.widthRatio * 100);
+  sliderSize.value = String(sizePct);
+  valSize.textContent = `${sizePct}%`;
+  sliderSize.setAttribute('aria-valuetext', `${sizePct} percent of main width`);
+
+  sliderRadius.value = String(placement.borderRadius);
+  valRadius.textContent = `${placement.borderRadius} px`;
+  sliderRadius.setAttribute('aria-valuetext', `${placement.borderRadius} pixels`);
+
+  sliderBorder.value = String(placement.borderWidth);
+  valBorder.textContent = `${placement.borderWidth} px`;
+  sliderBorder.setAttribute('aria-valuetext', `${placement.borderWidth} pixels`);
+
+  const opPct = Math.round(placement.opacity * 100);
+  sliderOpacity.value = String(opPct);
+  valOpacity.textContent = `${opPct}%`;
+  sliderOpacity.setAttribute('aria-valuetext', `${opPct} percent`);
+
+  const brPct = Math.round((placement.brightness ?? 1) * 100);
+  sliderBrightness.value = String(brPct);
+  valBrightness.textContent = `${brPct}%`;
+  sliderBrightness.setAttribute('aria-valuetext', `${brPct} percent`);
+
+  chkShadow.checked = placement.shadow;
+  inputBorderColor.value = placement.borderColor || '#ffffff';
+
+  selectLogoAnchor.value = logoPlacement.anchor;
+  const logoSizePct = Math.round(logoPlacement.widthRatio * 100);
+  sliderLogoSize.value = String(logoSizePct);
+  valLogoSize.textContent = `${logoSizePct}%`;
+  sliderLogoSize.setAttribute('aria-valuetext', `${logoSizePct} percent`);
+
+  const logoOpPct = Math.round(logoPlacement.opacity * 100);
+  sliderLogoOpacity.value = String(logoOpPct);
+  valLogoOpacity.textContent = `${logoOpPct}%`;
+  sliderLogoOpacity.setAttribute('aria-valuetext', `${logoOpPct} percent`);
+
+  const mainVolPct = Math.round(audioMix.mainVolume * 100);
+  chkAudioMain.checked = audioMix.mainEnabled;
+  sliderVolMain.value = String(mainVolPct);
+  valVolMain.textContent = audioMix.mainEnabled ? `${mainVolPct}%` : 'Muted';
+  sliderVolMain.setAttribute(
+    'aria-valuetext',
+    audioMix.mainEnabled ? `${mainVolPct} percent` : 'Muted',
+  );
+
+  const ovVolPct = Math.round(audioMix.overlayVolume * 100);
+  chkAudioOverlay.checked = audioMix.overlayEnabled;
+  sliderVolOverlay.value = String(ovVolPct);
+  valVolOverlay.textContent = audioMix.overlayEnabled ? `${ovVolPct}%` : 'Muted';
+  sliderVolOverlay.setAttribute(
+    'aria-valuetext',
+    audioMix.overlayEnabled ? `${ovVolPct} percent` : 'Muted',
+  );
+
+  stage.setAudioMix(audioMix);
+  refreshAllSliderCssVars();
 }
 
 function setPickMode(next: PickBeepTarget): void {
@@ -555,6 +815,108 @@ function setPickMode(next: PickBeepTarget): void {
   btnPickMainBeep.classList.toggle('active-pick', pickTarget === 'main');
   btnPickOverlayBeep.classList.toggle('active-pick', pickTarget === 'overlay');
   timeline.setState({ pickTarget });
+}
+
+/**
+ * Resets the entire studio back to fresh initial defaults and clears persisted IndexedDB state.
+ */
+async function resetWorkspaceToDefaults(announceReset = true): Promise<void> {
+  isRestoringOrResetting = true;
+  window.clearTimeout(persistTimer);
+
+  try {
+    exportAbortController?.abort();
+    stage.pause();
+    activeBeepCheckStop?.();
+    activeBeepCheckStop = null;
+    btnVerifyBeep.textContent = '🔊 Play 3s Sync Check';
+    setPickMode('none');
+    showError(null);
+    exportFloatingBanner.hidden = true;
+    exportFloatingPct.textContent = '';
+    exportProgressBox.hidden = true;
+    clearExportResultUI(false);
+
+    if (mainClip) {
+      URL.revokeObjectURL(mainClip.url);
+      mainClip = null;
+    }
+    if (overlayClip) {
+      URL.revokeObjectURL(overlayClip.url);
+      overlayClip = null;
+    }
+    syncResult = null;
+
+    dropMain.classList.remove('loaded');
+    dropOverlay.classList.remove('loaded');
+    nameMain.textContent = 'Drop video file or browse…';
+    metaMain.textContent = 'Background canvas & timeline';
+    nameOverlay.textContent = 'Drop video file or browse…';
+    metaOverlay.textContent = 'Placed on top & synced by beep';
+
+    syncBadge.classList.remove('synced');
+    syncBadge.textContent = 'Waiting for clips';
+    syncDetail.textContent = 'Upload both videos to automatically align their electronic beep.';
+    timeReadout.textContent = '00:00.000 / 00:00.000';
+
+    activeOverlayPreset = DEFAULT_OVERLAY_PRESET;
+    placement = createDefaultPlacement();
+    activeLogoPreset = DEFAULT_LOGO_PRESET;
+    logoPlacement = createDefaultLogoPlacement();
+    logoMode = 'brand';
+    trimSettings = createDefaultTrimSettings();
+    audioMix = createDefaultAudioMix();
+
+    selectResolution.value = '1080p';
+    chkHdrTonemap.checked = true;
+    chkShotTimer.checked = false;
+    chkShotTimer.setAttribute('aria-expanded', 'false');
+    shotTimerOptionsRow.hidden = true;
+    selectShotTimerPos.value = DEFAULT_SHOT_TIMER_POS;
+    selectShotTimerSensitivity.value = DEFAULT_SHOT_TIMER_SENSITIVITY;
+
+    applyInspectorDomFromState();
+
+    stageEmpty.hidden = false;
+    stage.setClips(null, null);
+    placement = applyCornerPreset(
+      DEFAULT_OVERLAY_PRESET,
+      stageCanvas.width,
+      stageCanvas.height,
+      stage.getOverlayAspect(),
+      placement,
+    );
+    stage.setPlacement(placement);
+
+    await loadLogoFromUrl(
+      './beepsync-logo.png',
+      'beepsync-logo.png',
+      false,
+      DEFAULT_LOGO_PRESET,
+      true,
+    ).catch(() => {});
+
+    refreshTrimUI();
+    timeline.setState({
+      mainClip: null,
+      overlayClip: null,
+      sync: null,
+      trim: trimSettings,
+      currentTime: 0,
+    });
+    timeline.draw();
+    stage.renderCurrentFrame();
+    syncToolbarControlsState();
+
+    await clearSavedWorkspaceSession();
+  } finally {
+    isRestoringOrResetting = false;
+    updateStartOverButtonState();
+  }
+
+  if (announceReset) {
+    announce('Workspace reset to defaults');
+  }
 }
 
 // Wire Video Dropzones & File Inputs
@@ -582,15 +944,23 @@ setupDropzone(dropMain, inputMain, 'main');
 setupDropzone(dropOverlay, inputOverlay, 'overlay');
 
 // Wire Logo Overlay Upload, Dropzone, Brand Logo & Controls
-inputLogo.addEventListener('change', () => {
-  const f = inputLogo.files?.[0];
-  if (f) {
-    const blobUrl = URL.createObjectURL(f);
-    void loadLogoFromUrl(blobUrl, f.name, true).catch((err) => {
+function handleCustomLogoUpload(file: File): void {
+  const blobUrl = URL.createObjectURL(file);
+  logoMode = 'custom';
+  void loadLogoFromUrl(blobUrl, file.name, true, activeLogoPreset ?? DEFAULT_LOGO_PRESET)
+    .then(() => {
+      void saveSessionCustomLogo({ blob: file, name: file.name });
+      schedulePersistSettings(true);
+    })
+    .catch((err) => {
       URL.revokeObjectURL(blobUrl);
       showError(err instanceof Error ? err.message : 'Failed to load logo image.');
     });
-  }
+}
+
+inputLogo.addEventListener('change', () => {
+  const f = inputLogo.files?.[0];
+  if (f) handleCustomLogoUpload(f);
   inputLogo.value = '';
 });
 
@@ -603,28 +973,28 @@ dropLogo.addEventListener('drop', (e) => {
   e.preventDefault();
   dropLogo.classList.remove('dragover');
   const f = e.dataTransfer?.files?.[0];
-  if (f) {
-    const blobUrl = URL.createObjectURL(f);
-    void loadLogoFromUrl(blobUrl, f.name, true).catch((err) => {
-      URL.revokeObjectURL(blobUrl);
-      showError(err instanceof Error ? err.message : 'Failed to load logo image.');
-    });
-  }
+  if (f) handleCustomLogoUpload(f);
 });
 
 btnUseBrandLogo.addEventListener('click', () => {
+  logoMode = 'brand';
   logoPlacement = { ...logoPlacement, widthRatio: 0.4 };
   sliderLogoSize.value = '40';
   valLogoSize.textContent = '40%';
   sliderLogoSize.setAttribute('aria-valuetext', '40 percent');
   syncRangeInputCssVars(sliderLogoSize);
 
-  void loadLogoFromUrl('./beepsync-logo.png', 'beepsync-logo.png', false, 'top-right').catch((err) => {
-    showError(err instanceof Error ? err.message : 'Failed to load beepsync.org logo.');
-  });
+  void loadLogoFromUrl('./beepsync-logo.png', 'beepsync-logo.png', false, DEFAULT_LOGO_PRESET)
+    .then(() => {
+      void saveSessionCustomLogo(null);
+      schedulePersistSettings(true);
+    })
+    .catch((err) => {
+      showError(err instanceof Error ? err.message : 'Failed to load beepsync.org logo.');
+    });
 });
 
-btnClearLogo.addEventListener('click', clearLogoOverlay);
+btnClearLogo.addEventListener('click', () => clearLogoOverlay(false));
 
 selectLogoAnchor.addEventListener('change', () => {
   const anchor = selectLogoAnchor.value as LogoAnchorTarget;
@@ -638,9 +1008,9 @@ selectLogoAnchor.addEventListener('change', () => {
   valLogoSize.textContent = `${Math.round(defaultRatio * 100)}%`;
   syncRangeInputCssVars(sliderLogoSize);
 
-  activeLogoPreset = 'top-right';
+  activeLogoPreset = DEFAULT_LOGO_PRESET;
   logoPlacement = applyLogoPreset(
-    'top-right',
+    DEFAULT_LOGO_PRESET,
     stageCanvas.width,
     stageCanvas.height,
     stage.getOverlayAspect(),
@@ -650,6 +1020,7 @@ selectLogoAnchor.addEventListener('change', () => {
   );
   stage.setLogoPlacement(logoPlacement);
   announce(`Logo anchored on top of ${anchor === 'overlay' ? 'overlay video' : 'main video'}`);
+  schedulePersistSettings();
 });
 
 for (const btn of logoCornerButtons) {
@@ -667,6 +1038,7 @@ for (const btn of logoCornerButtons) {
     );
     stage.setLogoPlacement(logoPlacement);
     announce(`Logo placed ${preset.replace('-', ' ')}`);
+    schedulePersistSettings();
   });
 }
 
@@ -675,7 +1047,19 @@ sliderLogoSize.addEventListener('input', () => {
   valLogoSize.textContent = `${pct}%`;
   sliderLogoSize.setAttribute('aria-valuetext', `${pct} percent`);
   logoPlacement = { ...logoPlacement, widthRatio: pct / 100 };
+  if (activeLogoPreset) {
+    logoPlacement = applyLogoPreset(
+      activeLogoPreset,
+      stageCanvas.width,
+      stageCanvas.height,
+      stage.getOverlayAspect(),
+      placement,
+      stage.getLogoAspect(),
+      logoPlacement,
+    );
+  }
   stage.setLogoPlacement(logoPlacement);
+  schedulePersistSettings();
 });
 
 sliderLogoOpacity.addEventListener('input', () => {
@@ -684,9 +1068,10 @@ sliderLogoOpacity.addEventListener('input', () => {
   sliderLogoOpacity.setAttribute('aria-valuetext', `${pct} percent`);
   logoPlacement = { ...logoPlacement, opacity: pct / 100 };
   stage.setLogoPlacement(logoPlacement);
+  schedulePersistSettings();
 });
 
-// Swap Main <-> Overlay
+// Swap Main <-> Overlay & Start Over
 btnSwapClips.addEventListener('click', () => {
   if (!mainClip || !overlayClip) return;
   const tmp = mainClip;
@@ -698,8 +1083,16 @@ btnSwapClips.addEventListener('click', () => {
   nameOverlay.textContent = overlayClip.name;
   metaOverlay.textContent = formatClipMeta(overlayClip);
 
+  clearExportResultUI(true);
   onClipsUpdated(true);
+  void saveSessionClipFile('main', mainClip.file);
+  void saveSessionClipFile('overlay', overlayClip.file);
+  schedulePersistSettings(true);
   announce('Swapped main and overlay videos');
+});
+
+btnStartOver.addEventListener('click', () => {
+  void resetWorkspaceToDefaults(true);
 });
 
 // Transport & Sync Verification
@@ -713,6 +1106,7 @@ btnJumpBeep.addEventListener('click', () => {
   if (!syncResult) return;
   stage.pause();
   stage.seek(syncResult.beepTimeMain);
+  schedulePersistSettings();
 });
 
 btnVerifyBeep.addEventListener('click', async () => {
@@ -755,6 +1149,7 @@ for (const btn of nudgeButtons) {
       method: 'manual',
     };
     applyUpdatedSync(false);
+    schedulePersistSettings();
   });
 }
 
@@ -763,6 +1158,7 @@ btnPickOverlayBeep.addEventListener('click', () => setPickMode('overlay'));
 btnResync.addEventListener('click', () => {
   setPickMode('none');
   runAutoBeepSync();
+  schedulePersistSettings(true);
   announce('Re-ran automatic beep synchronization');
 });
 
@@ -770,6 +1166,7 @@ btnResync.addEventListener('click', () => {
 for (const btn of cornerButtons) {
   btn.addEventListener('click', () => {
     const preset = btn.dataset.corner as CornerPreset;
+    activeOverlayPreset = preset;
     placement = applyCornerPreset(
       preset,
       stageCanvas.width,
@@ -779,6 +1176,7 @@ for (const btn of cornerButtons) {
     );
     stage.setPlacement(placement);
     announce(`Overlay docked ${preset.replace('-', ' ')}`);
+    schedulePersistSettings();
   });
 }
 
@@ -787,7 +1185,17 @@ sliderSize.addEventListener('input', () => {
   valSize.textContent = `${pct}%`;
   sliderSize.setAttribute('aria-valuetext', `${pct} percent of main width`);
   placement = { ...placement, widthRatio: pct / 100 };
+  if (activeOverlayPreset) {
+    placement = applyCornerPreset(
+      activeOverlayPreset,
+      stageCanvas.width,
+      stageCanvas.height,
+      stage.getOverlayAspect(),
+      placement,
+    );
+  }
   stage.setPlacement(placement);
+  schedulePersistSettings();
 });
 
 sliderRadius.addEventListener('input', () => {
@@ -796,6 +1204,7 @@ sliderRadius.addEventListener('input', () => {
   sliderRadius.setAttribute('aria-valuetext', `${px} pixels`);
   placement = { ...placement, borderRadius: px };
   stage.setPlacement(placement);
+  schedulePersistSettings();
 });
 
 sliderBorder.addEventListener('input', () => {
@@ -804,6 +1213,7 @@ sliderBorder.addEventListener('input', () => {
   sliderBorder.setAttribute('aria-valuetext', `${px} pixels`);
   placement = { ...placement, borderWidth: px };
   stage.setPlacement(placement);
+  schedulePersistSettings();
 });
 
 sliderOpacity.addEventListener('input', () => {
@@ -812,6 +1222,7 @@ sliderOpacity.addEventListener('input', () => {
   sliderOpacity.setAttribute('aria-valuetext', `${pct} percent`);
   placement = { ...placement, opacity: pct / 100 };
   stage.setPlacement(placement);
+  schedulePersistSettings();
 });
 
 sliderBrightness.addEventListener('input', () => {
@@ -820,16 +1231,19 @@ sliderBrightness.addEventListener('input', () => {
   sliderBrightness.setAttribute('aria-valuetext', `${pct} percent`);
   placement = { ...placement, brightness: pct / 100 };
   stage.setPlacement(placement);
+  schedulePersistSettings();
 });
 
 chkShadow.addEventListener('change', () => {
   placement = { ...placement, shadow: chkShadow.checked };
   stage.setPlacement(placement);
+  schedulePersistSettings();
 });
 
 inputBorderColor.addEventListener('input', () => {
   placement = { ...placement, borderColor: inputBorderColor.value };
   stage.setPlacement(placement);
+  schedulePersistSettings();
 });
 
 // Trim Controls
@@ -838,6 +1252,7 @@ for (const btn of trimModeButtons) {
     const mode = btn.dataset.trimMode as TrimMode;
     trimSettings = computeTrimRangeForMode(mode, getTimelineBounds(), trimSettings);
     refreshTrimUI();
+    schedulePersistSettings();
   });
 }
 
@@ -851,6 +1266,7 @@ function handleManualTrimInput(): void {
     end: parsedEnd ?? trimSettings.end,
   });
   refreshTrimUI();
+  schedulePersistSettings();
 }
 
 inputTrimStart.addEventListener('change', handleManualTrimInput);
@@ -881,6 +1297,7 @@ function syncAudioMixerState(): void {
   );
 
   stage.setAudioMix(audioMix);
+  schedulePersistSettings();
 }
 
 chkAudioMain.addEventListener('change', syncAudioMixerState);
@@ -899,14 +1316,34 @@ sliderVolOverlay.addEventListener('input', () => {
   syncAudioMixerState();
 });
 
+selectResolution.addEventListener('change', () => schedulePersistSettings());
+chkHdrTonemap.addEventListener('change', () => schedulePersistSettings());
+selectShotTimerPos.addEventListener('change', () => schedulePersistSettings());
+selectShotTimerSensitivity.addEventListener('change', () => schedulePersistSettings());
+
+chkShotTimer.addEventListener('change', () => {
+  const expanded = chkShotTimer.checked;
+  shotTimerOptionsRow.hidden = !expanded;
+  chkShotTimer.setAttribute('aria-expanded', String(expanded));
+  schedulePersistSettings();
+});
+
 // Export Combined MP4
 btnExport.addEventListener('click', async () => {
   if (!mainClip || !overlayClip) return;
 
-  stage.pause();
   activeBeepCheckStop?.();
+  activeBeepCheckStop = null;
+  btnVerifyBeep.textContent = '🔊 Play 3s Sync Check';
   showError(null);
-  exportReadyBox.hidden = true;
+
+  // Release any previous exported preview <video> + stage preview <video> hardware decoders
+  // so mobile/desktop hardware VideoDecoder pools have maximum headroom for WebCodecs export.
+  clearExportResultUI(true);
+  stage.suspendForExport();
+
+  exportFloatingPct.textContent = '';
+  exportFloatingBanner.hidden = false;
   exportProgressBox.hidden = false;
   exportProgress.removeAttribute('value');
   exportProgressLabel.textContent = 'Preparing encoders…';
@@ -914,15 +1351,24 @@ btnExport.addEventListener('click', async () => {
   btnExport.disabled = true;
 
   exportAbortController = new AbortController();
+  setExportInProgressMarker(true);
+  void requestExportWakeLock();
+  announce('Exporting MP4. Keep this browser in front and do not switch apps until export finishes.');
 
   try {
-    const blob = await exportCombinedMp4({
+    const { blob, gunshotAnalysis } = await exportCombinedMp4({
       mainClip,
       overlayClip,
       syncOffset: syncResult?.syncOffset ?? 0,
+      beepTimeMain: syncResult?.beepTimeMain ?? 0,
       placement,
       logoClip,
       logoPlacement,
+      shotTimer: {
+        enabled: chkShotTimer.checked,
+        position: selectShotTimerPos.value as ShotTimerPosition,
+        sensitivity: selectShotTimerSensitivity.value as GunshotSensitivity,
+      },
       trim: trimSettings,
       audioMix,
       resolution: selectResolution.value as ExportResolution,
@@ -933,31 +1379,34 @@ btnExport.addEventListener('click', async () => {
         exportProgress.value = pct;
         exportProgressLabel.textContent = prog.message;
         exportProgressPct.textContent = `${pct}%`;
+        exportFloatingPct.textContent = `(${pct}%)`;
       },
     });
 
-    if (currentDownloadUrl) {
-      URL.revokeObjectURL(currentDownloadUrl);
-    }
-    currentDownloadUrl = URL.createObjectURL(blob);
-
     const baseMain = mainClip.name.replace(/\.[^.]+$/, '');
     const outFileName = `${baseMain}-synced.mp4`;
-    currentExportFile = new File([blob], outFileName, { type: 'video/mp4' });
-
     const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
-    linkDownloadMp4.href = currentDownloadUrl;
-    linkDownloadMp4.download = outFileName;
-    exportedPreviewVideo.src = currentDownloadUrl;
-    exportedPreviewVideo.load();
 
-    const canShareFile =
-      typeof navigator.canShare === 'function' &&
-      navigator.canShare({ files: [currentExportFile] });
-    btnShareMp4.hidden = !canShareFile;
+    let shotSummary = '';
+    if (gunshotAnalysis) {
+      const count = gunshotAnalysis.shots.length;
+      shotSummary =
+        count > 0 && gunshotAnalysis.finalElapsedSec !== null
+          ? ` · ${count} ${count === 1 ? 'shot' : 'shots'} (final ${gunshotAnalysis.finalElapsedSec.toFixed(2)}s)`
+          : ' · 0 shots detected';
+    }
 
-    exportReadyMsg.textContent = `Combined MP4 ready (${sizeMb} MB)`;
-    exportReadyBox.hidden = false;
+    const readyMessage = `Combined MP4 ready (${sizeMb} MB)${shotSummary}`;
+    presentExportedMp4Blob(blob, outFileName, readyMessage);
+
+    // Persist generated MP4 in IndexedDB so switching apps on mobile never loses the finished video
+    void saveSessionExportedMp4({
+      blob,
+      fileName: outFileName,
+      readyMessage,
+    });
+    schedulePersistSettings(true);
+
     announce(`Combined MP4 export complete, ${sizeMb} megabytes ready to download.`);
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -966,9 +1415,15 @@ btnExport.addEventListener('click', async () => {
       showError(err instanceof Error ? err.message : 'MP4 export failed.');
     }
   } finally {
+    setExportInProgressMarker(false);
+    void releaseExportWakeLock();
+    exportFloatingBanner.hidden = true;
+    exportFloatingPct.textContent = '';
+    stage.resumeAfterExport();
     exportProgressBox.hidden = true;
     btnExport.disabled = !(mainClip && overlayClip);
     exportAbortController = null;
+    updateStartOverButtonState();
   }
 });
 
@@ -1017,9 +1472,180 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
   });
 }
 
-// Initial render + load default beepsync.org logo (40% width, Top-Right, removable)
-timeline.draw();
-stage.renderCurrentFrame();
-void loadLogoFromUrl('./beepsync-logo.png', 'beepsync-logo.png', false, 'top-right', true).catch(
-  () => {},
-);
+/**
+ * Restores a previously active workspace after mobile app-switch tab eviction, or boots clean
+ * on initial visit / explicit user browser refresh.
+ */
+async function bootStudioSession(): Promise<void> {
+  const { action: startupAction, wasInterruptedMidExport } = initPageLifecycleSessionPolicy(() => {
+    // Pause live preview playback when leaving the browser for another app to lower RAM/GPU pressure
+    if (!exportAbortController && stage.isPlaying()) {
+      stage.pause();
+    }
+    activeBeepCheckStop?.();
+    activeBeepCheckStop = null;
+    btnVerifyBeep.textContent = '🔊 Play 3s Sync Check';
+    schedulePersistSettings(true);
+  });
+
+  timeline.draw();
+  stage.renderCurrentFrame();
+
+  if (startupAction === 'reset') {
+    await clearSavedWorkspaceSession();
+    placement = applyCornerPreset(
+      DEFAULT_OVERLAY_PRESET,
+      stageCanvas.width,
+      stageCanvas.height,
+      stage.getOverlayAspect(),
+      placement,
+    );
+    stage.setPlacement(placement);
+    await loadLogoFromUrl(
+      './beepsync-logo.png',
+      'beepsync-logo.png',
+      false,
+      DEFAULT_LOGO_PRESET,
+      true,
+    ).catch(() => {});
+    updateStartOverButtonState();
+    return;
+  }
+
+  const saved = await loadFullWorkspaceSession();
+  const hasSavedContent = Boolean(
+    saved.mainFile || saved.overlayFile || saved.exportedMp4 || saved.settings,
+  );
+
+  if (!hasSavedContent) {
+    placement = applyCornerPreset(
+      DEFAULT_OVERLAY_PRESET,
+      stageCanvas.width,
+      stageCanvas.height,
+      stage.getOverlayAspect(),
+      placement,
+    );
+    stage.setPlacement(placement);
+    await loadLogoFromUrl(
+      './beepsync-logo.png',
+      'beepsync-logo.png',
+      false,
+      DEFAULT_LOGO_PRESET,
+      true,
+    ).catch(() => {});
+    updateStartOverButtonState();
+    return;
+  }
+
+  isRestoringOrResetting = true;
+  try {
+    if (saved.settings) {
+      placement = saved.settings.placement ?? createDefaultPlacement();
+      activeOverlayPreset =
+        saved.settings.activeOverlayPreset !== undefined
+          ? saved.settings.activeOverlayPreset
+          : DEFAULT_OVERLAY_PRESET;
+      logoPlacement = saved.settings.logoPlacement ?? createDefaultLogoPlacement();
+      activeLogoPreset =
+        saved.settings.activeLogoPreset !== undefined
+          ? saved.settings.activeLogoPreset
+          : DEFAULT_LOGO_PRESET;
+      logoMode = saved.settings.logoMode ?? 'brand';
+      trimSettings = saved.settings.trimSettings ?? createDefaultTrimSettings();
+      audioMix = saved.settings.audioMix ?? createDefaultAudioMix();
+
+      selectResolution.value = saved.settings.resolution ?? '1080p';
+      chkHdrTonemap.checked = saved.settings.toneMapHdr ?? true;
+      const st = saved.settings.shotTimer;
+      chkShotTimer.checked = Boolean(st?.enabled);
+      chkShotTimer.setAttribute('aria-expanded', String(Boolean(st?.enabled)));
+      shotTimerOptionsRow.hidden = !st?.enabled;
+      selectShotTimerPos.value = st?.position ?? DEFAULT_SHOT_TIMER_POS;
+      selectShotTimerSensitivity.value = st?.sensitivity ?? DEFAULT_SHOT_TIMER_SENSITIVITY;
+    }
+
+    applyInspectorDomFromState();
+
+    // Restore uploaded video clips concurrently
+    const [restoredMain, restoredOverlay] = await Promise.all([
+      saved.mainFile ? loadVideoClipInfo(saved.mainFile).catch(() => null) : Promise.resolve(null),
+      saved.overlayFile
+        ? loadVideoClipInfo(saved.overlayFile).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    if (restoredMain) {
+      mainClip = restoredMain;
+      nameMain.textContent = restoredMain.name;
+      metaMain.textContent = formatClipMeta(restoredMain);
+      dropMain.classList.add('loaded');
+    }
+    if (restoredOverlay) {
+      overlayClip = restoredOverlay;
+      nameOverlay.textContent = restoredOverlay.name;
+      metaOverlay.textContent = formatClipMeta(restoredOverlay);
+      dropOverlay.classList.add('loaded');
+    }
+
+    stageEmpty.hidden = Boolean(mainClip);
+    stage.setClips(mainClip, overlayClip);
+    stage.setPlacement(placement);
+
+    // Restore logo (custom uploaded logo, brand logo, or removed state)
+    if (logoMode === 'none') {
+      clearLogoOverlay(true);
+    } else if (logoMode === 'custom' && saved.customLogo) {
+      const customUrl = URL.createObjectURL(saved.customLogo.blob);
+      await loadLogoFromUrl(customUrl, saved.customLogo.name, true, null, true).catch(() => {
+        URL.revokeObjectURL(customUrl);
+      });
+    } else {
+      logoMode = 'brand';
+      await loadLogoFromUrl(
+        './beepsync-logo.png',
+        'beepsync-logo.png',
+        false,
+        saved.settings ? null : DEFAULT_LOGO_PRESET,
+        true,
+      ).catch(() => {});
+    }
+
+    syncToolbarControlsState();
+
+    if (mainClip && overlayClip) {
+      if (saved.settings?.syncResult) {
+        syncResult = saved.settings.syncResult;
+        applyUpdatedSync(false);
+      } else {
+        runAutoBeepSync();
+      }
+      const targetTime = saved.settings?.playheadTime ?? syncResult?.beepTimeMain ?? 0;
+      stage.seek(targetTime);
+    } else if (mainClip) {
+      refreshTrimUI();
+      timeline.setState({ mainClip, overlayClip: null, sync: null, trim: trimSettings });
+      stage.seek(saved.settings?.playheadTime ?? 0);
+    }
+
+    if (saved.exportedMp4) {
+      presentExportedMp4Blob(
+        saved.exportedMp4.blob,
+        saved.exportedMp4.fileName,
+        saved.exportedMp4.readyMessage,
+      );
+    }
+
+    if (wasInterruptedMidExport) {
+      showError(
+        'The page reloaded before the previous export finished. Your videos and settings were restored — tap Export Combined MP4 to run again (or try 720p Fast Share for large 4K clips on mobile).',
+      );
+    }
+
+    announce('Restored your active editing session');
+  } finally {
+    isRestoringOrResetting = false;
+    updateStartOverButtonState();
+  }
+}
+
+void bootStudioSession();

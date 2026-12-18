@@ -92,6 +92,7 @@ export class StageController {
   private playStartWallMs = 0;
   private playStartMasterTime = 0;
   private playing = false;
+  private suspendedForExport = false;
   private rafId = 0;
   private callbacks: StageCallbacks;
 
@@ -687,6 +688,7 @@ export class StageController {
   }
 
   public setClips(mainClip: VideoClipInfo | null, overlayClip: VideoClipInfo | null): void {
+    this.suspendedForExport = false;
     this.pause();
 
     if (this.mainClip?.url !== mainClip?.url) {
@@ -960,8 +962,50 @@ export class StageController {
     this.overlayVideo.pause();
     this.mainVideo.playbackRate = 1;
     this.overlayVideo.playbackRate = 1;
-    this.renderCurrentFrame();
+    if (!this.suspendedForExport) {
+      this.renderCurrentFrame();
+    }
     this.callbacks.onTimeUpdate(this.masterTime, false);
+  }
+
+  /**
+   * Releases live `<video>` hardware decoder pipelines (iOS/macOS VideoToolbox slots) before
+   * WebCodecs MP4 export begins, keeping the last painted frame visible on the preview canvas.
+   */
+  public suspendForExport(): void {
+    this.pause();
+    if (this.suspendedForExport) return;
+    this.suspendedForExport = true;
+    void this.previewAudioCtx?.suspend().catch(() => {});
+
+    this.resetMediaState(this.mainMediaState);
+    this.resetMediaState(this.overlayMediaState);
+    this.mainVideo.removeAttribute('src');
+    this.mainVideo.load();
+    this.overlayVideo.removeAttribute('src');
+    this.overlayVideo.load();
+  }
+
+  /**
+   * Re-attaches `<video>` preview sources after WebCodecs MP4 export finishes or cancels.
+   */
+  public resumeAfterExport(): void {
+    if (!this.suspendedForExport) return;
+    this.suspendedForExport = false;
+
+    if (this.mainClip) {
+      this.resetMediaState(this.mainMediaState);
+      this.mainVideo.src = this.mainClip.url;
+      this.mainVideo.load();
+    }
+    if (this.overlayClip) {
+      this.resetMediaState(this.overlayMediaState);
+      this.overlayVideo.src = this.overlayClip.url;
+      this.overlayVideo.load();
+    }
+    if (this.mainClip) {
+      this.seek(this.masterTime);
+    }
   }
 
   public isPlaying(): boolean {
@@ -1033,6 +1077,9 @@ export class StageController {
   }
 
   public renderCurrentFrame(): void {
+    if (this.suspendedForExport && this.mainClip) {
+      return;
+    }
     const outW = this.canvas.width;
     const outH = this.canvas.height;
 

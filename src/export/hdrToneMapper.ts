@@ -437,12 +437,19 @@ class WebGlHdrToneMapper {
       const srcW = Math.max(2, uploadTarget.displayWidth || sample.squarePixelWidth);
       const srcH = Math.max(2, uploadTarget.displayHeight || sample.squarePixelHeight);
 
-      if (this.glCanvas.width !== srcW || this.glCanvas.height !== srcH) {
-        this.glCanvas.width = srcW;
-        this.glCanvas.height = srcH;
+      // Shade directly at target output scale (e.g. 1080p or PiP width) rather than allocating
+      // full 4K (3840x2160) WebGL2 framebuffers, saving >75-95% of mobile GPU unified memory.
+      const maxTargetEdge = Math.max(64, Math.max(this.outCanvas.width, this.outCanvas.height));
+      const shadeScale = Math.min(1, maxTargetEdge / Math.max(srcW, srcH));
+      const shadeW = Math.max(2, Math.round(srcW * shadeScale));
+      const shadeH = Math.max(2, Math.round(srcH * shadeScale));
+
+      if (this.glCanvas.width !== shadeW || this.glCanvas.height !== shadeH) {
+        this.glCanvas.width = shadeW;
+        this.glCanvas.height = shadeH;
       }
 
-      gl.viewport(0, 0, srcW, srcH);
+      gl.viewport(0, 0, shadeW, shadeH);
       gl.useProgram(this.program);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.texture);
@@ -472,8 +479,8 @@ class WebGlHdrToneMapper {
                 this.verifiedHalfFloat = true;
                 const probe = new Uint8Array(4 * 4 * 4);
                 gl.readPixels(
-                  Math.max(0, (srcW >> 1) - 2),
-                  Math.max(0, (srcH >> 1) - 2),
+                  Math.max(0, (shadeW >> 1) - 2),
+                  Math.max(0, (shadeH >> 1) - 2),
                   4,
                   4,
                   gl.RGBA,
@@ -493,8 +500,8 @@ class WebGlHdrToneMapper {
                   gl.uniform1i(this.uMode, 4);
                   gl.drawArrays(gl.TRIANGLES, 0, 3);
                   gl.readPixels(
-                    Math.max(0, (srcW >> 1) - 2),
-                    Math.max(0, (srcH >> 1) - 2),
+                    Math.max(0, (shadeW >> 1) - 2),
+                    Math.max(0, (shadeH >> 1) - 2),
                     4,
                     4,
                     gl.RGBA,
@@ -566,9 +573,14 @@ class WebGlHdrToneMapper {
   }
 
   public dispose(): void {
+    this.copyBuffer = null;
     this.gl.deleteTexture(this.texture);
     this.gl.deleteProgram(this.program);
     this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    this.glCanvas.width = 1;
+    this.glCanvas.height = 1;
+    this.outCanvas.width = 1;
+    this.outCanvas.height = 1;
   }
 }
 
@@ -624,6 +636,7 @@ export async function* createHdrToneMappedCanvasIterator(
     fit?: 'contain' | 'fill';
     fallbackTransfer?: string | null;
     fallbackPrimaries?: string | null;
+    hardwareAcceleration?: 'no-preference' | 'prefer-hardware' | 'prefer-software';
   },
 ): AsyncGenerator<
   { canvas: HTMLCanvasElement | OffscreenCanvas; timestamp: number } | null,
@@ -637,10 +650,14 @@ export async function* createHdrToneMappedCanvasIterator(
   const outH = Math.max(2, Math.round(options.height ?? outW / aspect));
 
   const mapper = new WebGlHdrToneMapper(outW, outH);
-  const sampleSink = new VideoSampleSink(videoTrack);
+  const sampleSink = new VideoSampleSink(videoTrack, {
+    hardwareAcceleration: options.hardwareAcceleration ?? 'no-preference',
+  });
 
   try {
-    for await (const sample of sampleSink.samplesAtTimestamps(timestamps)) {
+    for await (const sample of sampleSink.samplesAtTimestamps(timestamps, {
+      verifyKeyPackets: true,
+    })) {
       if (!sample) {
         yield null;
         continue;

@@ -11,7 +11,15 @@ import {
 } from 'mediabunny';
 import type { AudioMixSettings } from '../types';
 
-const audioBufferCache = new WeakMap<File, Promise<AudioBuffer | null>>();
+let audioBufferCache = new WeakMap<File, Promise<AudioBuffer | null>>();
+
+/**
+ * Releases cached uncompressed stereo AudioBuffers before heavy WebCodecs video export
+ * so mobile browsers (iOS Safari) have maximum RAM headroom.
+ */
+export function clearDecodedAudioCache(): void {
+  audioBufferCache = new WeakMap<File, Promise<AudioBuffer | null>>();
+}
 
 function createEmptyAudioBuffer(channels: number, length: number, sampleRate: number): AudioBuffer {
   const safeCh = Math.max(1, Math.min(2, channels));

@@ -13,23 +13,32 @@ import {
   Output,
   Quality,
 } from 'mediabunny';
-import { renderMixedAudioForExport } from '../audio/audioMixer';
+import { clearDecodedAudioCache, renderMixedAudioForExport } from '../audio/audioMixer';
+import { detectGunshotsOnTimeline } from '../audio/gunshotDetector';
 import { getOverlayTimeAtMainTime } from '../timeline/trimLogic';
 import type {
   AudioMixSettings,
   ExportProgress,
   ExportResolution,
+  GunshotAnalysisResult,
   LogoOverlayInfo,
   LogoPlacement,
   OverlayPlacement,
+  ShotTimerSettings,
   TrimSettings,
   VideoClipInfo,
 } from '../types';
-import { drawCompositeFrame, type LogoRenderSpec } from '../ui/compositorDraw';
+import {
+  drawCompositeFrame,
+  type LogoRenderSpec,
+  type ShotTimerRenderSpec,
+} from '../ui/compositorDraw';
 import {
   createHdrToneMappedCanvasIterator,
   isVideoTrackHdrOrDolbyVision,
 } from './hdrToneMapper';
+
+type HwAccelPreference = 'no-preference' | 'prefer-hardware' | 'prefer-software';
 
 function computeOutputDimensions(
   mainW: number,
@@ -52,13 +61,98 @@ function computeOutputDimensions(
   return { width, height };
 }
 
+export function isRecoverableCodecError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return false;
+  const name = 'name' in err && typeof err.name === 'string' ? err.name : '';
+  const msg = 'message' in err && typeof err.message === 'string' ? err.message : String(err);
+  return /decoder|decode|encoder|encode|encodingerror|invalidstate|operationerror|videodecoder|videoencoder|hardware|mediaserver/i.test(
+    `${name} ${msg}`,
+  );
+}
+
+/**
+ * Suspends execution whenever `document.visibilityState !== 'visible'` (e.g. user switched to
+ * another mobile app mid-export), waiting until the browser returns to the foreground plus a short
+ * `settleMs` grace period so mobile GPU drivers (iOS VideoToolbox) restore hardware codec access.
+ */
+export async function waitForForegroundIfHidden(
+  signal?: AbortSignal,
+  settleMs = 450,
+  onPausedInBackground?: () => void,
+): Promise<boolean> {
+  if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    return false;
+  }
+
+  onPausedInBackground?.();
+
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      document.removeEventListener('visibilitychange', onVis);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('Export canceled by user.', 'AbortError'));
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        cleanup();
+        resolve();
+      }
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    document.addEventListener('visibilitychange', onVis);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+  if (settleMs > 0) {
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Export canceled by user.', 'AbortError'));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, settleMs);
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  return true;
+}
+
+function disposeInputSafe(inp: Input): void {
+  try {
+    if ('dispose' in inp && typeof (inp as { dispose?: () => void }).dispose === 'function') {
+      (inp as { dispose: () => void }).dispose();
+    } else if (typeof Symbol.dispose === 'symbol') {
+      inp[Symbol.dispose]?.();
+    }
+  } catch {
+    // Ignore disposal errors
+  }
+}
+
 export interface ExportJobOptions {
   mainClip: VideoClipInfo;
   overlayClip: VideoClipInfo;
   syncOffset: number;
+  beepTimeMain?: number;
   placement: OverlayPlacement;
   logoClip?: LogoOverlayInfo | null;
   logoPlacement?: LogoPlacement;
+  shotTimer?: ShotTimerSettings;
   trim: TrimSettings;
   audioMix: AudioMixSettings;
   resolution: ExportResolution;
@@ -67,18 +161,25 @@ export interface ExportJobOptions {
   onProgress?: (progress: ExportProgress) => void;
 }
 
+export interface ExportJobResult {
+  blob: Blob;
+  gunshotAnalysis: GunshotAnalysisResult | null;
+}
+
 /**
- * Composites Main + Overlay clips (+ optional transparent Logo) at exact frame timestamps
- * and mixes synced audio into a downloadable H.264/AAC `.mp4` Blob using WebCodecs + Mediabunny.
+ * Composites Main + Overlay clips (+ optional transparent Logo & export-only Shot Timer HUD)
+ * at exact frame timestamps and mixes synced audio into a downloadable H.264/AAC `.mp4` Blob.
  */
-export async function exportCombinedMp4(options: ExportJobOptions): Promise<Blob> {
+export async function exportCombinedMp4(options: ExportJobOptions): Promise<ExportJobResult> {
   const {
     mainClip,
     overlayClip,
     syncOffset,
+    beepTimeMain = 0,
     placement,
     logoClip,
     logoPlacement,
+    shotTimer,
     trim,
     audioMix,
     resolution,
@@ -101,6 +202,11 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Blob
     message: 'Initializing hardware MP4 encoders…',
   });
 
+  // Give mobile/desktop OS video driver (e.g. iOS VideoToolbox) a brief tick to finish tearing
+  // down suspended <video> preview decoder sessions before opening WebCodecs codecs.
+  await new Promise<void>((r) => setTimeout(r, 80));
+  checkAbort();
+
   const { width: outW, height: outH } = computeOutputDimensions(
     mainClip.width,
     mainClip.height,
@@ -111,14 +217,8 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Blob
   const exportDuration = Math.max(0.2, trim.end - trim.start);
   const totalFrames = Math.max(1, Math.round(exportDuration * exportFps));
 
-  const mp4Format = new Mp4OutputFormat({ fastStart: 'in-memory' });
-  const target = new BufferTarget();
-  const output = new Output({
-    format: mp4Format,
-    target,
-  });
-
-  const videoCodec = await getFirstEncodableVideoCodec(mp4Format.getSupportedVideoCodecs(), {
+  const probeFormat = new Mp4OutputFormat({ fastStart: 'in-memory' });
+  const videoCodec = await getFirstEncodableVideoCodec(probeFormat.getSupportedVideoCodecs(), {
     width: outW,
     height: outH,
     quality: new Quality('high'),
@@ -132,260 +232,468 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Blob
 
   checkAbort();
 
-  // Render sample-accurate mixed audio first via OfflineAudioContext
-  onProgress?.({
-    phase: 'audio',
-    fraction: 0.06,
-    renderedFrames: 0,
-    totalFrames,
-    fps: 0,
-    message: 'Mixing synchronized audio tracks…',
-  });
+  // Export-only Gunshot & Shot Timer calculation (never runs during live editing/preview)
+  let gunshotAnalysis: GunshotAnalysisResult | null = null;
+  if (shotTimer?.enabled) {
+    onProgress?.({
+      phase: 'preparing',
+      fraction: 0.04,
+      renderedFrames: 0,
+      totalFrames,
+      fps: 0,
+      message: 'Detecting gunshots & final shot time from audio…',
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
 
-  const mixedAudioBuffer = await renderMixedAudioForExport({
-    mainFile: mainClip.file,
-    overlayFile: overlayClip.file,
-    syncOffset,
-    trimStart: trim.start,
-    trimEnd: trim.end,
-    mix: audioMix,
-    sampleRate: 48000,
-  });
+    gunshotAnalysis = detectGunshotsOnTimeline({
+      mainPcm: mainClip.pcmMono,
+      mainSampleRate: mainClip.sampleRate,
+      overlayPcm: overlayClip.pcmMono,
+      overlaySampleRate: overlayClip.sampleRate,
+      syncOffset,
+      beepTimeMain,
+      endTimeMain: Math.min(mainClip.duration, trim.end),
+      preferOverlayAudio: !audioMix.mainEnabled && audioMix.overlayEnabled,
+      sensitivity: shotTimer.sensitivity ?? 'normal',
+    });
+  }
 
   checkAbort();
 
-  let audioSource: AudioBufferSource | null = null;
-  if (mixedAudioBuffer) {
+  // Probe audio codec availability once; mix & immediately release large float32 AudioBuffers
+  // inside the mux attempt so uncompressed audio does not stay pinned in RAM during video encoding.
+  const wantAudio =
+    (audioMix.mainEnabled && audioMix.mainVolume > 0.001) ||
+    (audioMix.overlayEnabled && audioMix.overlayVolume > 0.001);
+
+  let selectedAudioCodec: 'aac' | 'mp3' | null = null;
+  if (wantAudio) {
     const audioConfigCheck = {
-      numberOfChannels: mixedAudioBuffer.numberOfChannels,
-      sampleRate: mixedAudioBuffer.sampleRate,
+      numberOfChannels: 2,
+      sampleRate: 48000,
       quality: new Quality('high'),
     };
 
-    // Safari / iOS Safari / Firefox often lack native WebCodecs AAC encoding and would otherwise
-    // fall back to Opus or ISO-PCM ('ipcm'), which Apple QuickTime / iPhone Photos play silently!
-    // Registering @mediabunny/aac-encoder guarantees universal AAC-LC ('mp4a.40.2') audio in MP4.
     if (!(await canEncodeAudio('aac', audioConfigCheck))) {
       const { registerAacEncoder } = await import('@mediabunny/aac-encoder');
       registerAacEncoder();
     }
 
-    const audioCodec = await getFirstEncodableAudioCodec(
+    selectedAudioCodec = (await getFirstEncodableAudioCodec(
       ['aac', 'mp3'],
       audioConfigCheck,
-    );
+    )) as 'aac' | 'mp3' | null;
+  }
 
-    if (audioCodec) {
+  // Build monotonically non-decreasing timestamp schedules once
+  const mainTimestamps = new Float64Array(totalFrames);
+  const activeOverlayFrames = new Uint8Array(totalFrames);
+  const overlayTimestamps: number[] = [];
+
+  for (let i = 0; i < totalFrames; i++) {
+    const tMain = Math.min(mainClip.duration, Math.max(0, trim.start + i * frameDuration));
+    mainTimestamps[i] = tMain;
+
+    const tOv = getOverlayTimeAtMainTime(tMain, syncOffset, overlayClip.duration);
+    if (tOv !== null) {
+      activeOverlayFrames[i] = 1;
+      overlayTimestamps.push(tOv);
+    }
+  }
+
+  const overlayAspect = overlayClip.width / Math.max(1, overlayClip.height);
+  const estOverlayWidth = Math.min(
+    overlayClip.width,
+    Math.max(160, Math.ceil(outW * placement.widthRatio * 1.15)),
+  );
+  const enableToneMap = options.toneMapHdr !== false;
+
+  const logoRenderSpec: LogoRenderSpec | null =
+    logoClip && logoPlacement
+      ? {
+          source: logoClip.image,
+          aspect: logoClip.width / Math.max(1, logoClip.height),
+          placement: logoPlacement,
+        }
+      : null;
+
+  const runSingleVideoMuxAttempt = async (
+    mainHwAccel: HwAccelPreference,
+    overlayHwAccel: HwAccelPreference,
+  ): Promise<ArrayBuffer> => {
+    const mp4Format = new Mp4OutputFormat({ fastStart: 'in-memory' });
+    const target = new BufferTarget();
+    const output = new Output({
+      format: mp4Format,
+      target,
+    });
+
+    let audioSource: AudioBufferSource | null = null;
+    if (wantAudio && selectedAudioCodec) {
       audioSource = new AudioBufferSource({
-        codec: audioCodec,
+        codec: selectedAudioCodec,
         quality: new Quality('high'),
       });
       output.addAudioTrack(audioSource);
     }
-  }
 
-  const compositeCanvas =
-    typeof OffscreenCanvas !== 'undefined'
-      ? new OffscreenCanvas(outW, outH)
-      : Object.assign(document.createElement('canvas'), { width: outW, height: outH });
-  const ctx = compositeCanvas.getContext('2d', { alpha: false }) as
-    | CanvasRenderingContext2D
-    | OffscreenCanvasRenderingContext2D
-    | null;
-  if (!ctx) {
-    throw new Error('Could not create 2D compositing context for video export.');
-  }
-
-  const videoSource = new CanvasSource(compositeCanvas, {
-    codec: videoCodec,
-    quality: new Quality('high'),
-    keyFrameInterval: 2,
-  });
-  output.addVideoTrack(videoSource, { frameRate: exportFps });
-
-  const mainInput = new Input({
-    formats: ALL_FORMATS,
-    source: new BlobSource(mainClip.file),
-  });
-  const overlayInput = new Input({
-    formats: ALL_FORMATS,
-    source: new BlobSource(overlayClip.file),
-  });
-
-  try {
-    const [mainVideoTrack, overlayVideoTrack] = await Promise.all([
-      mainInput.getPrimaryVideoTrack(),
-      overlayInput.getPrimaryVideoTrack(),
-    ]);
-
-    if (!mainVideoTrack || !overlayVideoTrack) {
-      throw new Error('Both files must contain a decodable video track.');
+    const compositeCanvas =
+      typeof OffscreenCanvas !== 'undefined'
+        ? new OffscreenCanvas(outW, outH)
+        : Object.assign(document.createElement('canvas'), { width: outW, height: outH });
+    const ctx = compositeCanvas.getContext('2d', { alpha: false }) as
+      | CanvasRenderingContext2D
+      | OffscreenCanvasRenderingContext2D
+      | null;
+    if (!ctx) {
+      throw new Error('Could not create 2D compositing context for video export.');
     }
 
-    // Size overlay decode sink near its actual PiP pixel width for faster decoding
-    const overlayAspect = overlayClip.width / Math.max(1, overlayClip.height);
-    const estOverlayWidth = Math.min(
-      overlayClip.width,
-      Math.max(160, Math.ceil(outW * placement.widthRatio * 1.15)),
-    );
+    const videoSource = new CanvasSource(compositeCanvas, {
+      codec: videoCodec,
+      quality: new Quality('high'),
+      keyFrameInterval: 2,
+    });
+    output.addVideoTrack(videoSource, { frameRate: exportFps });
 
-    const enableToneMap = options.toneMapHdr !== false;
-    const [mainHdrInfo, overlayHdrInfo] = await Promise.all([
-      isVideoTrackHdrOrDolbyVision(mainVideoTrack, mainClip.file),
-      isVideoTrackHdrOrDolbyVision(overlayVideoTrack, overlayClip.file),
-    ]);
-
-    // Build monotonically non-decreasing timestamp schedules for sequential pre-decoded streaming
-    const mainTimestamps = new Float64Array(totalFrames);
-    const activeOverlayFrames = new Uint8Array(totalFrames);
-    const overlayTimestamps: number[] = [];
-
-    for (let i = 0; i < totalFrames; i++) {
-      const tMain = Math.min(mainClip.duration, Math.max(0, trim.start + i * frameDuration));
-      mainTimestamps[i] = tMain;
-
-      const tOv = getOverlayTimeAtMainTime(tMain, syncOffset, overlayClip.duration);
-      if (tOv !== null) {
-        activeOverlayFrames[i] = 1;
-        overlayTimestamps.push(tOv);
-      }
-    }
-
-    await output.start();
-
-    if (audioSource && mixedAudioBuffer) {
-      await audioSource.add(mixedAudioBuffer);
-      audioSource.close();
-    }
+    const mainInput = new Input({
+      formats: ALL_FORMATS,
+      source: new BlobSource(mainClip.file),
+    });
+    const overlayInput = new Input({
+      formats: ALL_FORMATS,
+      source: new BlobSource(overlayClip.file),
+    });
 
     type FrameYield = { canvas: HTMLCanvasElement | OffscreenCanvas; timestamp: number } | null;
+    let mainIter: AsyncGenerator<FrameYield, void, unknown> | null = null;
+    let overlayIter: AsyncGenerator<FrameYield, void, unknown> | null = null;
+    let outputStarted = false;
 
-    const mainIter: AsyncGenerator<FrameYield, void, unknown> =
-      enableToneMap && mainHdrInfo.isHdr
-        ? createHdrToneMappedCanvasIterator(mainVideoTrack, mainTimestamps, {
-            width: outW,
-            height: outH,
-            fit: 'contain',
-            fallbackTransfer: mainHdrInfo.transfer,
-            fallbackPrimaries: mainHdrInfo.primaries,
-          })
-        : new CanvasSink(mainVideoTrack, {
-            width: outW,
-            height: outH,
-            fit: 'contain',
-          }).canvasesAtTimestamps(mainTimestamps);
+    try {
+      const [mainVideoTrack, overlayVideoTrack] = await Promise.all([
+        mainInput.getPrimaryVideoTrack(),
+        overlayInput.getPrimaryVideoTrack(),
+      ]);
 
-    const overlayIter: AsyncGenerator<FrameYield, void, unknown> | null =
-      overlayTimestamps.length === 0
-        ? null
-        : enableToneMap && overlayHdrInfo.isHdr
-          ? createHdrToneMappedCanvasIterator(overlayVideoTrack, overlayTimestamps, {
-              width: estOverlayWidth,
-              fit: 'contain',
-              fallbackTransfer: overlayHdrInfo.transfer,
-              fallbackPrimaries: overlayHdrInfo.primaries,
-            })
-          : new CanvasSink(overlayVideoTrack, {
-              width: estOverlayWidth,
-            }).canvasesAtTimestamps(overlayTimestamps);
-
-    const logoRenderSpec: LogoRenderSpec | null =
-      logoClip && logoPlacement
-        ? {
-            source: logoClip.image,
-            aspect: logoClip.width / Math.max(1, logoClip.height),
-            placement: logoPlacement,
-          }
-        : null;
-
-    const startWall = performance.now();
-    let lastMainCanvas: CanvasImageSource | null = null;
-    let lastOverlayCanvas: CanvasImageSource | null = null;
-
-    for (let i = 0; i < totalFrames; i++) {
-      if (signal?.aborted) {
-        await mainIter.return?.();
-        await overlayIter?.return?.();
-        await output.cancel();
-        throw new DOMException('Export canceled by user.', 'AbortError');
+      if (!mainVideoTrack || !overlayVideoTrack) {
+        throw new Error('Both files must contain a decodable video track.');
       }
 
-      const mainStep = await mainIter.next();
-      if (!mainStep.done && mainStep.value) {
-        lastMainCanvas = mainStep.value.canvas;
-      }
+      const [mainHdrInfo, overlayHdrInfo] = await Promise.all([
+        isVideoTrackHdrOrDolbyVision(mainVideoTrack, mainClip.file),
+        isVideoTrackHdrOrDolbyVision(overlayVideoTrack, overlayClip.file),
+      ]);
 
-      let overlayDrawable: CanvasImageSource | null = null;
-      if (activeOverlayFrames[i] && overlayIter) {
-        const ovStep = await overlayIter.next();
-        if (!ovStep.done && ovStep.value) {
-          lastOverlayCanvas = ovStep.value.canvas;
-        }
-        overlayDrawable = lastOverlayCanvas;
-      }
+      await output.start();
+      outputStarted = true;
 
-      drawCompositeFrame(
-        ctx,
-        outW,
-        outH,
-        lastMainCanvas,
-        overlayDrawable,
-        overlayAspect,
-        placement,
-        logoRenderSpec,
-      );
-
-      await videoSource.add(i * frameDuration, frameDuration);
-
-      if (i % 3 === 0 || i === totalFrames - 1) {
-        const elapsedSec = Math.max(0.001, (performance.now() - startWall) / 1000);
-        const currentFps = Math.round((i + 1) / elapsedSec);
-        const videoFrac = (i + 1) / totalFrames;
+      if (audioSource) {
         onProgress?.({
-          phase: 'video',
-          fraction: 0.1 + 0.85 * videoFrac,
-          renderedFrames: i + 1,
+          phase: 'audio',
+          fraction: 0.06,
+          renderedFrames: 0,
           totalFrames,
-          fps: currentFps,
-          message: `Encoding frame ${i + 1} of ${totalFrames} (${currentFps} fps)…`,
+          fps: 0,
+          message: 'Mixing synchronized audio tracks…',
         });
+        let mixedAudioBuffer: AudioBuffer | null = await renderMixedAudioForExport({
+          mainFile: mainClip.file,
+          overlayFile: overlayClip.file,
+          syncOffset,
+          trimStart: trim.start,
+          trimEnd: trim.end,
+          mix: audioMix,
+          sampleRate: 48000,
+        });
+        // Immediately drop cached decoded source AudioBuffers before video decoding starts
+        clearDecodedAudioCache();
+
+        if (mixedAudioBuffer) {
+          await audioSource.add(mixedAudioBuffer);
+          mixedAudioBuffer = null; // Free mixed float32 PCM right away
+        }
+        audioSource.close();
       }
+
+      // Use poolSize: 2 to keep VRAM usage constant (~2 canvases instead of 600+) and
+      // verifyKeyPackets: true to prevent stss/keyframe mismatch decoder errors on MOV/MP4 files.
+      mainIter =
+        enableToneMap && mainHdrInfo.isHdr
+          ? createHdrToneMappedCanvasIterator(mainVideoTrack, mainTimestamps, {
+              width: outW,
+              height: outH,
+              fit: 'contain',
+              fallbackTransfer: mainHdrInfo.transfer,
+              fallbackPrimaries: mainHdrInfo.primaries,
+              hardwareAcceleration: mainHwAccel,
+            })
+          : new CanvasSink(mainVideoTrack, {
+              width: outW,
+              height: outH,
+              fit: 'contain',
+              poolSize: 2,
+              decoderOptions: { hardwareAcceleration: mainHwAccel },
+            }).canvasesAtTimestamps(mainTimestamps, { verifyKeyPackets: true });
+
+      overlayIter =
+        overlayTimestamps.length === 0
+          ? null
+          : enableToneMap && overlayHdrInfo.isHdr
+            ? createHdrToneMappedCanvasIterator(overlayVideoTrack, overlayTimestamps, {
+                width: estOverlayWidth,
+                fit: 'contain',
+                fallbackTransfer: overlayHdrInfo.transfer,
+                fallbackPrimaries: overlayHdrInfo.primaries,
+                hardwareAcceleration: overlayHwAccel,
+              })
+            : new CanvasSink(overlayVideoTrack, {
+                width: estOverlayWidth,
+                poolSize: 2,
+                decoderOptions: { hardwareAcceleration: overlayHwAccel },
+              }).canvasesAtTimestamps(overlayTimestamps, { verifyKeyPackets: true });
+
+      const startWall = performance.now();
+      let lastMainCanvas: CanvasImageSource | null = null;
+      let lastOverlayCanvas: CanvasImageSource | null = null;
+
+      for (let i = 0; i < totalFrames; i++) {
+        if (signal?.aborted) {
+          throw new DOMException('Export canceled by user.', 'AbortError');
+        }
+
+        // Never invoke WebCodecs VideoDecoder/VideoEncoder while backgrounded on iOS/Android
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          const pausedFrac = 0.1 + 0.85 * (i / totalFrames);
+          await waitForForegroundIfHidden(signal, 450, () => {
+            onProgress?.({
+              phase: 'video',
+              fraction: pausedFrac,
+              renderedFrames: i,
+              totalFrames,
+              fps: 0,
+              message: 'Paused in background — return to browser to continue export…',
+            });
+          });
+        }
+
+        const mainStep = await mainIter.next();
+        if (!mainStep.done && mainStep.value) {
+          lastMainCanvas = mainStep.value.canvas;
+        }
+
+        let overlayDrawable: CanvasImageSource | null = null;
+        if (activeOverlayFrames[i] && overlayIter) {
+          const ovStep = await overlayIter.next();
+          if (!ovStep.done && ovStep.value) {
+            lastOverlayCanvas = ovStep.value.canvas;
+          }
+          overlayDrawable = lastOverlayCanvas;
+        }
+
+        const shotTimerSpec: ShotTimerRenderSpec | null =
+          shotTimer?.enabled && gunshotAnalysis
+            ? {
+                analysis: gunshotAnalysis,
+                position: shotTimer.position,
+                tMain: mainTimestamps[i],
+              }
+            : null;
+
+        drawCompositeFrame(
+          ctx,
+          outW,
+          outH,
+          lastMainCanvas,
+          overlayDrawable,
+          overlayAspect,
+          placement,
+          logoRenderSpec,
+          shotTimerSpec,
+        );
+
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          const pausedFrac = 0.1 + 0.85 * (i / totalFrames);
+          await waitForForegroundIfHidden(signal, 450, () => {
+            onProgress?.({
+              phase: 'video',
+              fraction: pausedFrac,
+              renderedFrames: i,
+              totalFrames,
+              fps: 0,
+              message: 'Paused in background — return to browser to continue export…',
+            });
+          });
+        }
+
+        await videoSource.add(i * frameDuration, frameDuration);
+
+        if (i % 3 === 0 || i === totalFrames - 1) {
+          const elapsedSec = Math.max(0.001, (performance.now() - startWall) / 1000);
+          const currentFps = Math.round((i + 1) / elapsedSec);
+          const videoFrac = (i + 1) / totalFrames;
+          onProgress?.({
+            phase: 'video',
+            fraction: 0.1 + 0.85 * videoFrac,
+            renderedFrames: i + 1,
+            totalFrames,
+            fps: currentFps,
+            message: `Encoding frame ${i + 1} of ${totalFrames} (${currentFps} fps)…`,
+          });
+        }
+      }
+
+      videoSource.close();
+
+      onProgress?.({
+        phase: 'finalizing',
+        fraction: 0.97,
+        renderedFrames: totalFrames,
+        totalFrames,
+        fps: 0,
+        message: 'Finalizing MP4 container (FastStart)…',
+      });
+
+      await output.finalize();
+      outputStarted = false;
+
+      if (!target.buffer) {
+        throw new Error('MP4 muxer finished without producing an output buffer.');
+      }
+
+      return target.buffer;
+    } catch (err) {
+      await mainIter?.return?.().catch(() => {});
+      await overlayIter?.return?.().catch(() => {});
+      if (outputStarted) {
+        await output.cancel().catch(() => {});
+      }
+      throw err;
+    } finally {
+      compositeCanvas.width = 1;
+      compositeCanvas.height = 1;
+      disposeInputSafe(mainInput);
+      disposeInputSafe(overlayInput);
     }
+  };
 
-    videoSource.close();
+  // Foreground fallback tiers handle genuine dual-4K decoder contention, while background-induced
+  // OS codec revocations (switching apps on iOS/Android) wait for foreground return without
+  // burning foreground hardware tiers.
+  const foregroundTiers: Array<{ main: HwAccelPreference; overlay: HwAccelPreference }> = [
+    { main: 'no-preference', overlay: 'no-preference' },
+    { main: 'no-preference', overlay: 'prefer-software' },
+    { main: 'prefer-software', overlay: 'prefer-software' },
+  ];
+  const MAX_BACKGROUND_RECOVERIES = 15;
 
-    onProgress?.({
-      phase: 'finalizing',
-      fraction: 0.97,
-      renderedFrames: totalFrames,
-      totalFrames,
-      fps: 0,
-      message: 'Finalizing MP4 container (FastStart)…',
+  let foregroundTierIdx = 0;
+  let backgroundRecoveries = 0;
+  let mp4Buffer: ArrayBuffer | null = null;
+  let lastError: unknown = null;
+
+  while (foregroundTierIdx < foregroundTiers.length) {
+    checkAbort();
+    await waitForForegroundIfHidden(signal, 450, () => {
+      onProgress?.({
+        phase: 'preparing',
+        fraction: 0.09,
+        renderedFrames: 0,
+        totalFrames,
+        fps: 0,
+        message: 'Paused in background — return to browser to continue export…',
+      });
     });
 
-    await output.finalize();
-
-    if (!target.buffer) {
-      throw new Error('MP4 muxer finished without producing an output buffer.');
+    let sawBgThisAttempt =
+      typeof document !== 'undefined' && document.visibilityState !== 'visible';
+    const onVisChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        sawBgThisAttempt = true;
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisChange);
     }
 
-    onProgress?.({
-      phase: 'done',
-      fraction: 1,
-      renderedFrames: totalFrames,
-      totalFrames,
-      fps: 0,
-      message: 'MP4 export complete!',
-    });
+    const tier = foregroundTiers[foregroundTierIdx]!;
+    try {
+      mp4Buffer = await runSingleVideoMuxAttempt(tier.main, tier.overlay);
+      break;
+    } catch (err) {
+      lastError = err;
+      const currentlyHidden =
+        typeof document !== 'undefined' && document.visibilityState !== 'visible';
+      const causedByBackgroundSwitch = sawBgThisAttempt || currentlyHidden;
 
-    return new Blob([target.buffer], { type: 'video/mp4' });
-  } finally {
-    for (const inp of [mainInput, overlayInput]) {
-      if ('dispose' in inp && typeof (inp as { dispose?: () => void }).dispose === 'function') {
-        (inp as { dispose: () => void }).dispose();
-      } else if (typeof Symbol.dispose === 'symbol') {
-        inp[Symbol.dispose]?.();
+      if (signal?.aborted || !isRecoverableCodecError(err)) {
+        throw err;
+      }
+
+      if (causedByBackgroundSwitch) {
+        backgroundRecoveries++;
+        if (backgroundRecoveries > MAX_BACKGROUND_RECOVERIES) {
+          throw new Error(
+            'Export was interrupted too many times by switching apps. Please keep the browser open in front until export finishes.',
+            { cause: err },
+          );
+        }
+
+        onProgress?.({
+          phase: 'preparing',
+          fraction: 0.09,
+          renderedFrames: 0,
+          totalFrames,
+          fps: 0,
+          message: currentlyHidden
+            ? 'Paused in background — return to browser to resume export…'
+            : 'Resuming hardware video decoder after app switch…',
+        });
+
+        // Never spin retries while still backgrounded; wait for foreground + VideoToolbox settle
+        const waitedForVis = await waitForForegroundIfHidden(signal, 500);
+        if (!waitedForVis) {
+          await new Promise<void>((r) => setTimeout(r, 450));
+        }
+        continue;
+      }
+
+      foregroundTierIdx++;
+      if (foregroundTierIdx >= foregroundTiers.length) {
+        throw err;
+      }
+
+      onProgress?.({
+        phase: 'preparing',
+        fraction: 0.09,
+        renderedFrames: 0,
+        totalFrames,
+        fps: 0,
+        message: 'Recovering hardware video decoder, retrying automatically…',
+      });
+      await new Promise<void>((r) => setTimeout(r, 300));
+    } finally {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisChange);
       }
     }
   }
+
+  if (!mp4Buffer) {
+    throw lastError instanceof Error ? lastError : new Error('MP4 export failed.');
+  }
+
+  onProgress?.({
+    phase: 'done',
+    fraction: 1,
+    renderedFrames: totalFrames,
+    totalFrames,
+    fps: 0,
+    message: 'MP4 export complete!',
+  });
+
+  return {
+    blob: new Blob([mp4Buffer], { type: 'video/mp4' }),
+    gunshotAnalysis,
+  };
 }

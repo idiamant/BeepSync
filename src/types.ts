@@ -105,6 +105,42 @@ export interface AudioMixSettings {
 
 export type ExportResolution = 'original' | '1080p' | '720p';
 
+export type ShotTimerPosition =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
+export type GunshotSensitivity = 'normal' | 'strict' | 'high';
+
+export interface ShotTimerSettings {
+  /** When enabled, detects gunshots and renders running timer + shot count during MP4 export only */
+  enabled: boolean;
+  position: ShotTimerPosition;
+  sensitivity?: GunshotSensitivity;
+}
+
+export interface DetectedShot {
+  /** Timestamp in seconds on the Main Video timeline */
+  time: number;
+  /** Elapsed time since beepTimeMain (time - beepTimeMain) */
+  elapsedFromBeep: number;
+  /** Time since previous shot (or time from beep for Shot #1) */
+  split: number;
+  strength: number;
+}
+
+export interface GunshotAnalysisResult {
+  beepTimeMain: number;
+  shots: DetectedShot[];
+  /** Timestamp (on Main timeline) of the last recognized shot, or null if 0 shots */
+  lastShotTime: number | null;
+  /** Final stopped clock duration in seconds (lastShotTime - beepTimeMain), or null if 0 shots */
+  finalElapsedSec: number | null;
+}
+
 export interface ExportProgress {
   phase: 'preparing' | 'audio' | 'video' | 'finalizing' | 'done';
   fraction: number; // 0..1

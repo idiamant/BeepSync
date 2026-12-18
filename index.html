@@ -44,6 +44,21 @@
   <body>
     <div class="visually-hidden" role="status" aria-live="polite" id="sr-announcer"></div>
 
+    <!-- Floating top notice displayed strictly while MP4 export is actively running -->
+    <div
+      class="export-floating-banner"
+      id="export-floating-banner"
+      role="region"
+      aria-label="Active export notice"
+      hidden
+    >
+      <span class="export-floating-dot" aria-hidden="true"></span>
+      <p class="export-floating-text">
+        <strong>Exporting MP4 <span id="export-floating-pct"></span></strong> — Keep this browser
+        in front (don’t switch to other apps until export finishes).
+      </p>
+    </div>
+
     <header class="topbar">
       <div class="brand">
         <img
@@ -64,6 +79,15 @@
       <div class="topbar-actions">
         <button type="button" class="btn btn-ghost" id="btn-swap-clips" disabled>
           ⇄ Swap Main &amp; Overlay
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          id="btn-start-over"
+          disabled
+          title="Clear uploaded videos, settings, and exported video to start fresh"
+        >
+          ↺ Start Over
         </button>
       </div>
     </header>
@@ -277,7 +301,7 @@
           <div class="control-field">
             <div class="field-header">
               <label for="slider-size">Overlay Size</label>
-              <span class="field-val" id="val-size">32%</span>
+              <span class="field-val" id="val-size">50%</span>
             </div>
             <input
               type="range"
@@ -285,8 +309,8 @@
               min="10"
               max="75"
               step="1"
-              value="32"
-              aria-valuetext="32 percent of main width"
+              value="50"
+              aria-valuetext="50 percent of main width"
             />
           </div>
 
@@ -557,6 +581,41 @@
             <span>Auto tone-map HDR / Dolby Vision to SDR</span>
           </label>
 
+          <label class="check-label" for="chk-shot-timer">
+            <input
+              type="checkbox"
+              id="chk-shot-timer"
+              name="shot_timer_enabled"
+              class="fallback-check"
+              aria-controls="shot-timer-options"
+              aria-expanded="false"
+            />
+            <span>Shot Timer &amp; Gunshot Counter (calculated on export)</span>
+          </label>
+
+          <div class="shot-timer-options" id="shot-timer-options" hidden>
+            <div class="export-row">
+              <label for="select-shot-timer-pos">Timer Position</label>
+              <select id="select-shot-timer-pos" name="shot_timer_position">
+                <option value="top-left">↖ Top-Left</option>
+                <option value="top-center">↑ Top-Center</option>
+                <option value="top-right">↗ Top-Right</option>
+                <option value="bottom-left">↙ Bottom-Left</option>
+                <option value="bottom-center">↓ Bottom-Center</option>
+                <option value="bottom-right" selected>↘ Bottom-Right</option>
+              </select>
+            </div>
+
+            <div class="export-row">
+              <label for="select-shot-timer-sensitivity">Shot Sensitivity</label>
+              <select id="select-shot-timer-sensitivity" name="shot_timer_sensitivity">
+                <option value="normal" selected>Normal (Indoor &amp; Outdoor)</option>
+                <option value="strict">Strict (Heavy Echo / Crowded)</option>
+                <option value="high">High (Suppressor / .22 LR)</option>
+              </select>
+            </div>
+          </div>
+
           <button type="button" class="btn btn-export" id="btn-export" disabled>
             Export Combined MP4
           </button>
@@ -572,6 +631,9 @@
               value="0"
               aria-labelledby="export-progress-label"
             ></progress>
+            <p class="export-keep-open-hint">
+              Keep this browser in front — don’t switch apps during export.
+            </p>
             <button type="button" class="btn btn-ghost btn-small" id="btn-cancel-export">
               Cancel Export
             </button>
