@@ -80,7 +80,8 @@ export class StageController {
   private syncOffset = 0;
   private placement: OverlayPlacement;
   private logoPlacement: LogoPlacement;
-  private trim: TrimSettings = { mode: 'full-main', start: 0, end: 10, beepPreRoll: 0.5 };
+  private trim: TrimSettings = { mode: 'overlap-only', start: 0, end: 10, beepPreRoll: 0.5 };
+  private interactiveHandlesEnabled = false;
   private audioMix: AudioMixSettings = {
     mainEnabled: true,
     mainVolume: 1,
@@ -718,7 +719,7 @@ export class StageController {
       this.canvas.style.aspectRatio = '16 / 9';
     }
 
-    this.pipFrame.hidden = !(mainClip && overlayClip);
+    this.pipFrame.hidden = !this.interactiveHandlesEnabled || !(mainClip && overlayClip);
     this.syncPipFrameDOM();
     this.syncLogoFrameDOM();
     this.renderCurrentFrame();
@@ -1016,8 +1017,14 @@ export class StageController {
     return this.masterTime;
   }
 
+  public setInteractiveHandlesEnabled(enabled: boolean): void {
+    this.interactiveHandlesEnabled = enabled;
+    this.syncPipFrameDOM();
+    this.syncLogoFrameDOM();
+  }
+
   public syncPipFrameDOM(): void {
-    if (!this.mainClip || !this.overlayClip) {
+    if (!this.interactiveHandlesEnabled || !this.mainClip || !this.overlayClip) {
       this.pipFrame.hidden = true;
       return;
     }
@@ -1045,6 +1052,7 @@ export class StageController {
 
   public syncLogoFrameDOM(): void {
     const canShowLogo =
+      this.interactiveHandlesEnabled &&
       Boolean(this.mainClip && this.logoClip) &&
       (this.logoPlacement.anchor === 'main' || Boolean(this.overlayClip));
 

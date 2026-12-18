@@ -17,7 +17,7 @@ export class WaveformTimeline {
   private mainClip: VideoClipInfo | null = null;
   private overlayClip: VideoClipInfo | null = null;
   private sync: SyncResult | null = null;
-  private trim: TrimSettings = { mode: 'full-main', start: 0, end: 10, beepPreRoll: 0.5 };
+  private trim: TrimSettings = { mode: 'overlap-only', start: 0, end: 10, beepPreRoll: 0.5 };
   private currentTime = 0;
   private pickTarget: PickBeepTarget = 'none';
 

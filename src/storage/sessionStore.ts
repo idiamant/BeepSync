@@ -11,6 +11,7 @@ import type {
 
 export interface PersistedWorkspaceSettings {
   updatedAt: number;
+  advancedMode?: boolean;
   syncResult: SyncResult | null;
   placement: OverlayPlacement;
   activeOverlayPreset: CornerPreset | null;

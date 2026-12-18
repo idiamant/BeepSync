@@ -39,6 +39,7 @@ import { type PickBeepTarget, WaveformTimeline } from './ui/waveformTimeline';
 
 const DEFAULT_OVERLAY_PRESET: CornerPreset = 'top-center';
 const DEFAULT_LOGO_PRESET: CornerPreset = 'bottom-left';
+const DEFAULT_SHOT_TIMER_ENABLED = true;
 const DEFAULT_SHOT_TIMER_POS: ShotTimerPosition = 'bottom-right';
 const DEFAULT_SHOT_TIMER_SENSITIVITY: GunshotSensitivity = 'normal';
 
@@ -68,7 +69,7 @@ function createDefaultLogoPlacement(): LogoPlacement {
 
 function createDefaultTrimSettings(): TrimSettings {
   return {
-    mode: 'full-main',
+    mode: 'overlap-only',
     start: 0,
     end: 0,
     beepPreRoll: 0.5,
@@ -110,12 +111,15 @@ const logoDragHandle = document.getElementById('logo-drag-handle') as HTMLButton
 const logoResizeHandle = document.getElementById('logo-resize-handle') as HTMLButtonElement;
 
 const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
+const transportAdvancedControls = document.getElementById('transport-advanced-controls')!;
 const btnJumpBeep = document.getElementById('btn-jump-beep') as HTMLButtonElement;
 const btnVerifyBeep = document.getElementById('btn-verify-beep') as HTMLButtonElement;
 const timeReadout = document.getElementById('time-readout')!;
 
 const syncBadge = document.getElementById('sync-badge')!;
 const syncDetail = document.getElementById('sync-detail')!;
+const syncAdvancedControls = document.getElementById('sync-advanced-controls')!;
+const waveformAdvancedWrap = document.getElementById('waveform-advanced-wrap')!;
 const btnPickMainBeep = document.getElementById('btn-pick-main-beep') as HTMLButtonElement;
 const btnPickOverlayBeep = document.getElementById('btn-pick-overlay-beep') as HTMLButtonElement;
 const btnResync = document.getElementById('btn-resync') as HTMLButtonElement;
@@ -179,6 +183,10 @@ const selectShotTimerSensitivity = document.getElementById(
   'select-shot-timer-sensitivity',
 ) as HTMLSelectElement;
 const btnExport = document.getElementById('btn-export') as HTMLButtonElement;
+const exportDefaultsSummary = document.getElementById('export-defaults-summary')!;
+const btnToggleAdvanced = document.getElementById('btn-toggle-advanced') as HTMLButtonElement;
+const advancedModeStateLabel = document.getElementById('advanced-mode-state')!;
+const advancedInspectorPanels = document.getElementById('advanced-inspector-panels')!;
 const exportFloatingBanner = document.getElementById('export-floating-banner')!;
 const exportFloatingPct = document.getElementById('export-floating-pct')!;
 const exportProgressBox = document.getElementById('export-progress-box')!;
@@ -208,6 +216,7 @@ let exportAbortController: AbortController | null = null;
 let currentDownloadUrl: string | null = null;
 let currentExportFile: File | null = null;
 let isRestoringOrResetting = false;
+let advancedMode = false;
 
 let activeOverlayPreset: CornerPreset | null = DEFAULT_OVERLAY_PRESET;
 let placement: OverlayPlacement = createDefaultPlacement();
@@ -278,13 +287,55 @@ for (const slider of document.querySelectorAll<HTMLInputElement>('input[type="ra
   slider.addEventListener('input', () => syncRangeInputCssVars(slider));
 }
 
+function formatPresetDisplay(preset: CornerPreset | null): string {
+  if (!preset) return 'Custom';
+  return preset
+    .split('-')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join('-');
+}
+
+function formatTrimModeDisplay(mode: TrimMode): string {
+  switch (mode) {
+    case 'overlap-only':
+      return 'Overlap Only';
+    case 'full-main':
+      return 'Full Main';
+    case 'from-beep':
+      return 'From Beep';
+    case 'custom':
+      return 'Custom Trim';
+  }
+}
+
+function updateExportSummaryText(): void {
+  const pipPart = `PiP ${Math.round(placement.widthRatio * 100)}% ${formatPresetDisplay(activeOverlayPreset)}`;
+  const logoPart =
+    logoMode === 'none'
+      ? 'No Logo'
+      : `Logo ${formatPresetDisplay(activeLogoPreset)}`;
+  const trimPart = formatTrimModeDisplay(trimSettings.mode);
+  const timerPart = chkShotTimer.checked ? 'Timer & Shots ON' : 'Timer OFF';
+  const resVal = selectResolution.value;
+  const resPart = resVal === 'original' ? 'Original Res' : resVal;
+
+  exportDefaultsSummary.textContent = `${pipPart} · ${logoPart} · ${trimPart} · ${timerPart} · ${resPart}`;
+}
+
 function updateStartOverButtonState(): void {
+  const hasNonDefaultSettings =
+    advancedMode ||
+    logoMode !== 'brand' ||
+    trimSettings.mode !== 'overlap-only' ||
+    chkShotTimer.checked !== DEFAULT_SHOT_TIMER_ENABLED ||
+    Math.round(placement.widthRatio * 100) !== 50 ||
+    activeOverlayPreset !== DEFAULT_OVERLAY_PRESET;
+
   btnStartOver.disabled = !(
     mainClip ||
     overlayClip ||
     currentDownloadUrl ||
-    logoMode !== 'brand' ||
-    chkShotTimer.checked
+    hasNonDefaultSettings
   );
 }
 
@@ -384,9 +435,39 @@ const timeline = new WaveformTimeline(timelineCanvas, {
   },
 });
 
+function setAdvancedMode(enabled: boolean, announceChange = false): void {
+  advancedMode = enabled;
+  document.body.classList.toggle('advanced-mode-open', enabled);
+  btnToggleAdvanced.setAttribute('aria-expanded', String(enabled));
+  advancedModeStateLabel.textContent = enabled ? 'On' : 'Off';
+
+  advancedInspectorPanels.hidden = !enabled;
+  transportAdvancedControls.hidden = !enabled;
+  syncAdvancedControls.hidden = !enabled;
+  waveformAdvancedWrap.hidden = !enabled;
+
+  if (!enabled && pickTarget !== 'none') {
+    setPickMode('none');
+  }
+
+  stage.setInteractiveHandlesEnabled(enabled);
+  requestAnimationFrame(() => {
+    stage.syncPipFrameDOM();
+    stage.syncLogoFrameDOM();
+    if (enabled) {
+      timeline.draw();
+    }
+  });
+
+  if (announceChange) {
+    announce(enabled ? 'Advanced settings opened' : 'Advanced settings closed');
+  }
+}
+
 function buildCurrentSettingsSnapshot(): PersistedWorkspaceSettings {
   return {
     updatedAt: Date.now(),
+    advancedMode,
     syncResult,
     placement,
     activeOverlayPreset,
@@ -408,6 +489,7 @@ function buildCurrentSettingsSnapshot(): PersistedWorkspaceSettings {
 
 let persistTimer = 0;
 function schedulePersistSettings(immediate = false): void {
+  updateExportSummaryText();
   updateStartOverButtonState();
   if (isRestoringOrResetting) return;
   window.clearTimeout(persistTimer);
@@ -570,6 +652,7 @@ async function loadLogoFromUrl(
     );
   }
   stage.setLogoPlacement(logoPlacement);
+  updateExportSummaryText();
   if (!silent) {
     announce(`Loaded logo ${displayName}`);
   }
@@ -587,6 +670,7 @@ function clearLogoOverlay(silent = false): void {
   logoControlsWrap.hidden = true;
   stageEmpty.hidden = Boolean(mainClip);
   stage.setLogoClip(null);
+  updateExportSummaryText();
   if (!isRestoringOrResetting) {
     void saveSessionCustomLogo(null);
     schedulePersistSettings(true);
@@ -808,6 +892,7 @@ function applyInspectorDomFromState(): void {
 
   stage.setAudioMix(audioMix);
   refreshAllSliderCssVars();
+  updateExportSummaryText();
 }
 
 function setPickMode(next: PickBeepTarget): void {
@@ -869,11 +954,12 @@ async function resetWorkspaceToDefaults(announceReset = true): Promise<void> {
 
     selectResolution.value = '1080p';
     chkHdrTonemap.checked = true;
-    chkShotTimer.checked = false;
-    chkShotTimer.setAttribute('aria-expanded', 'false');
-    shotTimerOptionsRow.hidden = true;
+    chkShotTimer.checked = DEFAULT_SHOT_TIMER_ENABLED;
+    chkShotTimer.setAttribute('aria-expanded', String(DEFAULT_SHOT_TIMER_ENABLED));
+    shotTimerOptionsRow.hidden = !DEFAULT_SHOT_TIMER_ENABLED;
     selectShotTimerPos.value = DEFAULT_SHOT_TIMER_POS;
     selectShotTimerSensitivity.value = DEFAULT_SHOT_TIMER_SENSITIVITY;
+    setAdvancedMode(false, false);
 
     applyInspectorDomFromState();
 
@@ -1093,6 +1179,11 @@ btnSwapClips.addEventListener('click', () => {
 
 btnStartOver.addEventListener('click', () => {
   void resetWorkspaceToDefaults(true);
+});
+
+btnToggleAdvanced.addEventListener('click', () => {
+  setAdvancedMode(!advancedMode, true);
+  schedulePersistSettings();
 });
 
 // Transport & Sync Verification
@@ -1493,6 +1584,7 @@ async function bootStudioSession(): Promise<void> {
 
   if (startupAction === 'reset') {
     await clearSavedWorkspaceSession();
+    setAdvancedMode(false, false);
     placement = applyCornerPreset(
       DEFAULT_OVERLAY_PRESET,
       stageCanvas.width,
@@ -1508,6 +1600,7 @@ async function bootStudioSession(): Promise<void> {
       DEFAULT_LOGO_PRESET,
       true,
     ).catch(() => {});
+    updateExportSummaryText();
     updateStartOverButtonState();
     return;
   }
@@ -1518,6 +1611,7 @@ async function bootStudioSession(): Promise<void> {
   );
 
   if (!hasSavedContent) {
+    setAdvancedMode(false, false);
     placement = applyCornerPreset(
       DEFAULT_OVERLAY_PRESET,
       stageCanvas.width,
@@ -1533,6 +1627,7 @@ async function bootStudioSession(): Promise<void> {
       DEFAULT_LOGO_PRESET,
       true,
     ).catch(() => {});
+    updateExportSummaryText();
     updateStartOverButtonState();
     return;
   }
@@ -1540,6 +1635,7 @@ async function bootStudioSession(): Promise<void> {
   isRestoringOrResetting = true;
   try {
     if (saved.settings) {
+      setAdvancedMode(Boolean(saved.settings.advancedMode), false);
       placement = saved.settings.placement ?? createDefaultPlacement();
       activeOverlayPreset =
         saved.settings.activeOverlayPreset !== undefined
@@ -1557,11 +1653,14 @@ async function bootStudioSession(): Promise<void> {
       selectResolution.value = saved.settings.resolution ?? '1080p';
       chkHdrTonemap.checked = saved.settings.toneMapHdr ?? true;
       const st = saved.settings.shotTimer;
-      chkShotTimer.checked = Boolean(st?.enabled);
-      chkShotTimer.setAttribute('aria-expanded', String(Boolean(st?.enabled)));
-      shotTimerOptionsRow.hidden = !st?.enabled;
+      const stEnabled = st?.enabled ?? DEFAULT_SHOT_TIMER_ENABLED;
+      chkShotTimer.checked = stEnabled;
+      chkShotTimer.setAttribute('aria-expanded', String(stEnabled));
+      shotTimerOptionsRow.hidden = !stEnabled;
       selectShotTimerPos.value = st?.position ?? DEFAULT_SHOT_TIMER_POS;
       selectShotTimerSensitivity.value = st?.sensitivity ?? DEFAULT_SHOT_TIMER_SENSITIVITY;
+    } else {
+      setAdvancedMode(false, false);
     }
 
     applyInspectorDomFromState();
