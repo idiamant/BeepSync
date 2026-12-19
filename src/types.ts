@@ -115,11 +115,17 @@ export type ShotTimerPosition =
 
 export type GunshotSensitivity = 'normal' | 'strict' | 'high';
 
+export type SplitsTablePosition = 'with-timer' | ShotTimerPosition;
+
 export interface ShotTimerSettings {
   /** When enabled, detects gunshots and renders running timer + shot count during MP4 export only */
   enabled: boolean;
   position: ShotTimerPosition;
   sensitivity?: GunshotSensitivity;
+  /** When true (default), renders rolling last-4 Shot Splits table (# | SPLIT | TOTAL) */
+  showSplits?: boolean;
+  /** Position of the 4-row Splits table (defaults to 'with-timer', stacked with the timer card) */
+  splitsPosition?: SplitsTablePosition;
 }
 
 export interface DetectedShot {

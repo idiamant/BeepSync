@@ -28,6 +28,7 @@ import type {
   LogoPlacement,
   OverlayPlacement,
   ShotTimerPosition,
+  SplitsTablePosition,
   SyncResult,
   TrimMode,
   TrimSettings,
@@ -42,6 +43,8 @@ const DEFAULT_LOGO_PRESET: CornerPreset = 'bottom-left';
 const DEFAULT_SHOT_TIMER_ENABLED = true;
 const DEFAULT_SHOT_TIMER_POS: ShotTimerPosition = 'bottom-right';
 const DEFAULT_SHOT_TIMER_SENSITIVITY: GunshotSensitivity = 'normal';
+const DEFAULT_SHOW_SPLITS = true;
+const DEFAULT_SPLITS_POS: SplitsTablePosition = 'with-timer';
 
 function createDefaultPlacement(): OverlayPlacement {
   return {
@@ -182,6 +185,9 @@ const selectShotTimerPos = document.getElementById('select-shot-timer-pos') as H
 const selectShotTimerSensitivity = document.getElementById(
   'select-shot-timer-sensitivity',
 ) as HTMLSelectElement;
+const chkSplitsTable = document.getElementById('chk-splits-table') as HTMLInputElement;
+const splitsPosRow = document.getElementById('splits-pos-row')!;
+const selectSplitsPos = document.getElementById('select-splits-pos') as HTMLSelectElement;
 const btnExport = document.getElementById('btn-export') as HTMLButtonElement;
 const exportDefaultsSummary = document.getElementById('export-defaults-summary')!;
 const btnToggleAdvanced = document.getElementById('btn-toggle-advanced') as HTMLButtonElement;
@@ -315,7 +321,11 @@ function updateExportSummaryText(): void {
       ? 'No Logo'
       : `Logo ${formatPresetDisplay(activeLogoPreset)}`;
   const trimPart = formatTrimModeDisplay(trimSettings.mode);
-  const timerPart = chkShotTimer.checked ? 'Timer & Shots ON' : 'Timer OFF';
+  const timerPart = chkShotTimer.checked
+    ? chkSplitsTable.checked
+      ? 'Timer, Shots & Splits ON'
+      : 'Timer & Shots ON'
+    : 'Timer OFF';
   const resVal = selectResolution.value;
   const resPart = resVal === 'original' ? 'Original Res' : resVal;
 
@@ -328,6 +338,7 @@ function updateStartOverButtonState(): void {
     logoMode !== 'brand' ||
     trimSettings.mode !== 'overlap-only' ||
     chkShotTimer.checked !== DEFAULT_SHOT_TIMER_ENABLED ||
+    chkSplitsTable.checked !== DEFAULT_SHOW_SPLITS ||
     Math.round(placement.widthRatio * 100) !== 50 ||
     activeOverlayPreset !== DEFAULT_OVERLAY_PRESET;
 
@@ -482,6 +493,8 @@ function buildCurrentSettingsSnapshot(): PersistedWorkspaceSettings {
       enabled: chkShotTimer.checked,
       position: selectShotTimerPos.value as ShotTimerPosition,
       sensitivity: selectShotTimerSensitivity.value as GunshotSensitivity,
+      showSplits: chkSplitsTable.checked,
+      splitsPosition: selectSplitsPos.value as SplitsTablePosition,
     },
     playheadTime: stage.getCurrentTime(),
   };
@@ -959,6 +972,10 @@ async function resetWorkspaceToDefaults(announceReset = true): Promise<void> {
     shotTimerOptionsRow.hidden = !DEFAULT_SHOT_TIMER_ENABLED;
     selectShotTimerPos.value = DEFAULT_SHOT_TIMER_POS;
     selectShotTimerSensitivity.value = DEFAULT_SHOT_TIMER_SENSITIVITY;
+    chkSplitsTable.checked = DEFAULT_SHOW_SPLITS;
+    chkSplitsTable.setAttribute('aria-expanded', String(DEFAULT_SHOW_SPLITS));
+    splitsPosRow.hidden = !DEFAULT_SHOW_SPLITS;
+    selectSplitsPos.value = DEFAULT_SPLITS_POS;
     setAdvancedMode(false, false);
 
     applyInspectorDomFromState();
@@ -1411,6 +1428,14 @@ selectResolution.addEventListener('change', () => schedulePersistSettings());
 chkHdrTonemap.addEventListener('change', () => schedulePersistSettings());
 selectShotTimerPos.addEventListener('change', () => schedulePersistSettings());
 selectShotTimerSensitivity.addEventListener('change', () => schedulePersistSettings());
+selectSplitsPos.addEventListener('change', () => schedulePersistSettings());
+
+chkSplitsTable.addEventListener('change', () => {
+  const show = chkSplitsTable.checked;
+  splitsPosRow.hidden = !show;
+  chkSplitsTable.setAttribute('aria-expanded', String(show));
+  schedulePersistSettings();
+});
 
 chkShotTimer.addEventListener('change', () => {
   const expanded = chkShotTimer.checked;
@@ -1459,6 +1484,8 @@ btnExport.addEventListener('click', async () => {
         enabled: chkShotTimer.checked,
         position: selectShotTimerPos.value as ShotTimerPosition,
         sensitivity: selectShotTimerSensitivity.value as GunshotSensitivity,
+        showSplits: chkSplitsTable.checked,
+        splitsPosition: selectSplitsPos.value as SplitsTablePosition,
       },
       trim: trimSettings,
       audioMix,
@@ -1659,6 +1686,11 @@ async function bootStudioSession(): Promise<void> {
       shotTimerOptionsRow.hidden = !stEnabled;
       selectShotTimerPos.value = st?.position ?? DEFAULT_SHOT_TIMER_POS;
       selectShotTimerSensitivity.value = st?.sensitivity ?? DEFAULT_SHOT_TIMER_SENSITIVITY;
+      const showSplits = st?.showSplits ?? DEFAULT_SHOW_SPLITS;
+      chkSplitsTable.checked = showSplits;
+      chkSplitsTable.setAttribute('aria-expanded', String(showSplits));
+      splitsPosRow.hidden = !showSplits;
+      selectSplitsPos.value = st?.splitsPosition ?? DEFAULT_SPLITS_POS;
     } else {
       setAdvancedMode(false, false);
     }

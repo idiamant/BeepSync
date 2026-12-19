@@ -281,7 +281,7 @@
         <section class="panel-section export-section">
           <h2>Export MP4</h2>
           <p class="export-defaults-summary" id="export-defaults-summary">
-            PiP 50% Top-Center · Logo Bottom-Left · Overlap Only · Timer &amp; Shots ON · 1080p
+            PiP 50% Top-Center · Logo Bottom-Left · Overlap Only · Timer, Shots &amp; Splits ON · 1080p
           </p>
 
           <button type="button" class="btn btn-export" id="btn-export" disabled>
@@ -693,6 +693,32 @@
                   <option value="normal" selected>Normal (Indoor &amp; Outdoor)</option>
                   <option value="strict">Strict (Heavy Echo / Crowded)</option>
                   <option value="high">High (Suppressor / .22 LR)</option>
+                </select>
+              </div>
+
+              <label class="check-label" for="chk-splits-table">
+                <input
+                  type="checkbox"
+                  id="chk-splits-table"
+                  name="shot_splits_table_enabled"
+                  class="fallback-check"
+                  aria-controls="splits-pos-row"
+                  aria-expanded="true"
+                  checked
+                />
+                <span>Show Last 4 Shot Splits Table (# · SPLIT · TOTAL)</span>
+              </label>
+
+              <div class="export-row" id="splits-pos-row">
+                <label for="select-splits-pos">Splits Table Position</label>
+                <select id="select-splits-pos" name="shot_splits_position">
+                  <option value="with-timer" selected>Auto (Paired with Timer)</option>
+                  <option value="top-right">↗ Top-Right</option>
+                  <option value="top-left">↖ Top-Left</option>
+                  <option value="top-center">↑ Top-Center</option>
+                  <option value="bottom-right">↘ Bottom-Right</option>
+                  <option value="bottom-left">↙ Bottom-Left</option>
+                  <option value="bottom-center">↓ Bottom-Center</option>
                 </select>
               </div>
             </div>

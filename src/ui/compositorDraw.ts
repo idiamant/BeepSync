@@ -4,6 +4,7 @@ import type {
   LogoPlacement,
   OverlayPlacement,
   ShotTimerPosition,
+  SplitsTablePosition,
 } from '../types';
 
 export interface OverlayBoxPixels {
@@ -225,9 +226,30 @@ export interface LogoRenderSpec {
 export interface ShotTimerRenderSpec {
   analysis: GunshotAnalysisResult;
   position: ShotTimerPosition;
+  showSplits?: boolean;
+  splitsPosition?: SplitsTablePosition;
   /** Current timestamp in seconds on the Main Video timeline */
   tMain: number;
 }
+
+export type SplitRowTone = 'first' | 'fast' | 'slow' | 'normal';
+
+export interface SplitTableRow {
+  /** 1-based shot number (1, 2, 3, ..., N) */
+  shotNumber: number;
+  /** '1ST' for Shot #1, '#2', '#3', ... for subsequent shots */
+  shotLabel: string;
+  /** Split time in seconds formatted to hundredths (e.g. '2.27', '0.56') */
+  splitText: string;
+  /** Cumulative elapsed time from beep formatted to hundredths (e.g. '2.27', '2.83') */
+  totalText: string;
+  /** Visual highlight tone ('first' gold bar, 'fast' green, 'slow' coral-red, 'normal' white) */
+  tone: SplitRowTone;
+  /** True for the newest shot row at the bottom of the rolling table */
+  isLatest: boolean;
+}
+
+export const MAX_VISIBLE_SPLITS = 4;
 
 export interface ShotTimerFrameState {
   status: 'standby' | 'running' | 'stopped';
@@ -237,10 +259,13 @@ export interface ShotTimerFrameState {
   totalShots: number;
   latestSplitLabel: string | null;
   shotFlashAlpha: number;
+  /** Rolling FIFO queue of up to the last 4 fired shots (oldest at top, newest added at bottom) */
+  visibleSplits: SplitTableRow[];
 }
 
 /**
- * Computes the running timer value, shot count, and stop-at-last-shot state for a frame at `tMain`.
+ * Computes the running timer value, shot count, rolling 4-shot splits table, and stop-at-last-shot
+ * state for a frame at `tMain`.
  */
 export function computeShotTimerFrameState(
   tMain: number,
@@ -288,6 +313,53 @@ export function computeShotTimerFrameState(
     }
   }
 
+  // Build rolling last-4 splits FIFO table (newest added at bottom, oldest evicted from top)
+  const visibleSplits: SplitTableRow[] = [];
+  if (shotCount > 0) {
+    let minPostDrawSplit = Infinity;
+    let maxPostDrawSplit = -Infinity;
+    const postDrawCount = Math.max(0, shotCount - 1);
+
+    for (let i = 1; i < shotCount; i++) {
+      const sp = shots[i].split;
+      if (sp < minPostDrawSplit) minPostDrawSplit = sp;
+      if (sp > maxPostDrawSplit) maxPostDrawSplit = sp;
+    }
+
+    const windowStart = Math.max(0, shotCount - MAX_VISIBLE_SPLITS);
+    for (let idx = windowStart; idx < shotCount; idx++) {
+      const shotNumber = idx + 1;
+      const s = shots[idx];
+      let tone: SplitRowTone = 'normal';
+
+      if (shotNumber === 1) {
+        tone = 'first';
+      } else if (
+        s.split >= 1.0 ||
+        (postDrawCount >= 3 &&
+          maxPostDrawSplit - minPostDrawSplit >= 0.25 &&
+          s.split >= maxPostDrawSplit - 0.005 &&
+          s.split >= 0.75)
+      ) {
+        tone = 'slow';
+      } else if (
+        s.split <= 0.26 ||
+        (postDrawCount >= 1 && s.split <= minPostDrawSplit + 0.005)
+      ) {
+        tone = 'fast';
+      }
+
+      visibleSplits.push({
+        shotNumber,
+        shotLabel: shotNumber === 1 ? '1ST' : `#${shotNumber}`,
+        splitText: s.split.toFixed(2),
+        totalText: s.elapsedFromBeep.toFixed(2),
+        tone,
+        isLatest: idx === shotCount - 1,
+      });
+    }
+  }
+
   return {
     status,
     displaySeconds,
@@ -296,7 +368,218 @@ export function computeShotTimerFrameState(
     totalShots,
     latestSplitLabel,
     shotFlashAlpha,
+    visibleSplits,
   };
+}
+
+function computeHudBoxCoords(
+  position: ShotTimerPosition,
+  outW: number,
+  outH: number,
+  boxW: number,
+  boxH: number,
+  marginX: number,
+  marginY: number,
+): { x: number; y: number } {
+  switch (position) {
+    case 'top-left':
+      return { x: marginX, y: marginY };
+    case 'top-center':
+      return { x: Math.round((outW - boxW) * 0.5), y: marginY };
+    case 'top-right':
+      return { x: outW - boxW - marginX, y: marginY };
+    case 'bottom-left':
+      return { x: marginX, y: outH - boxH - marginY };
+    case 'bottom-center':
+      return { x: Math.round((outW - boxW) * 0.5), y: outH - boxH - marginY };
+    case 'bottom-right':
+      return { x: outW - boxW - marginX, y: outH - boxH - marginY };
+  }
+}
+
+function drawSplitsTableHud(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  outW: number,
+  outH: number,
+  unit: number,
+  state: ShotTimerFrameState,
+  timerRect: { x: number; y: number; width: number; height: number },
+  timerPos: ShotTimerPosition,
+  splitsPos: SplitsTablePosition,
+): void {
+  const rows = state.visibleSplits;
+  if (rows.length === 0) return;
+
+  const monoStack = `ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace`;
+  const sansStack = `system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+
+  const padX = Math.round(12 * unit);
+  const padY = Math.round(9 * unit);
+  const radius = Math.round(12 * unit);
+  const headerFontSize = Math.max(9, Math.round(9.8 * unit));
+  const headerH = Math.round(17 * unit);
+  const rowH = Math.round(25 * unit);
+  const rowGap = Math.round(3 * unit);
+  const splitFontSize = Math.max(12, Math.round(17 * unit));
+  const subFontSize = Math.max(10, Math.round(13 * unit));
+
+  const tableW = Math.max(timerRect.width, Math.round(192 * unit));
+  const tableH = Math.round(
+    padY * 2 + headerH + rows.length * rowH + Math.max(0, rows.length - 1) * rowGap,
+  );
+
+  const marginX = Math.round(outW * 0.03);
+  const marginY = Math.round(outH * 0.03);
+  const stackGap = Math.round(10 * unit);
+
+  let tableX = marginX;
+  let tableY = marginY;
+
+  if (splitsPos === 'with-timer') {
+    if (timerPos.endsWith('right')) {
+      tableX = timerRect.x + timerRect.width - tableW;
+    } else if (timerPos.endsWith('left')) {
+      tableX = timerRect.x;
+    } else {
+      tableX = Math.round((outW - tableW) * 0.5);
+    }
+
+    if (timerPos.startsWith('bottom')) {
+      tableY = Math.max(marginY, timerRect.y - stackGap - tableH);
+    } else {
+      tableY = Math.min(outH - tableH - marginY, timerRect.y + timerRect.height + stackGap);
+    }
+  } else {
+    const coords = computeHudBoxCoords(splitsPos, outW, outH, tableW, tableH, marginX, marginY);
+    tableX = coords.x;
+    tableY = coords.y;
+  }
+
+  ctx.save();
+
+  // Glass backing + drop shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
+  ctx.shadowBlur = Math.round(15 * unit);
+  ctx.shadowOffsetY = Math.round(4 * unit);
+  ctx.beginPath();
+  ctx.roundRect(tableX, tableY, tableW, tableH, radius);
+  ctx.fillStyle = 'rgba(9, 13, 24, 0.84)';
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle card border
+  ctx.beginPath();
+  ctx.roundRect(tableX, tableY, tableW, tableH, radius);
+  ctx.lineWidth = Math.max(1.2, 1.6 * unit);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.stroke();
+
+  const colLeftX = tableX + padX;
+  const colSplitCenterX = Math.round(tableX + tableW * 0.5);
+  const colTotalRightX = tableX + tableW - padX;
+
+  // Column headers: # | SPLIT | TOTAL
+  const headerTopY = tableY + padY;
+  ctx.font = `700 ${headerFontSize}px ${sansStack}`;
+  ctx.fillStyle = '#94a3b8';
+  ctx.textBaseline = 'top';
+
+  ctx.textAlign = 'left';
+  ctx.fillText('#', colLeftX, headerTopY);
+
+  ctx.textAlign = 'center';
+  ctx.fillText('SPLIT', colSplitCenterX, headerTopY);
+
+  ctx.textAlign = 'right';
+  ctx.fillText('TOTAL', colTotalRightX, headerTopY);
+
+  // Thin divider under header
+  const dividerY = Math.round(headerTopY + headerFontSize + 4 * unit);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+  ctx.lineWidth = Math.max(1, Math.round(1 * unit));
+  ctx.beginPath();
+  ctx.moveTo(tableX + padX * 0.75, dividerY);
+  ctx.lineTo(tableX + tableW - padX * 0.75, dividerY);
+  ctx.stroke();
+
+  // Render up to 4 rolling rows (oldest at top -> newest at bottom)
+  const rowsStartY = tableY + padY + headerH;
+  const rowPillInset = Math.round(5 * unit);
+  const rowPillRadius = Math.round(5.5 * unit);
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const rowY = rowsStartY + i * (rowH + rowGap);
+    const rowMidY = Math.round(rowY + rowH * 0.5);
+
+    if (row.tone === 'first') {
+      // Gold highlight pill bar for 1ST shot (matches reference practical-shooting broadcast HUD)
+      ctx.beginPath();
+      ctx.roundRect(
+        tableX + rowPillInset,
+        rowY,
+        tableW - rowPillInset * 2,
+        rowH,
+        rowPillRadius,
+      );
+      ctx.fillStyle = 'rgba(234, 179, 8, 0.92)';
+      ctx.fill();
+    } else if (row.isLatest && state.shotFlashAlpha > 0.03) {
+      // Brief arrival highlight on newly added bottom row
+      ctx.beginPath();
+      ctx.roundRect(
+        tableX + rowPillInset,
+        rowY,
+        tableW - rowPillInset * 2,
+        rowH,
+        rowPillRadius,
+      );
+      ctx.fillStyle = `rgba(52, 211, 153, ${(0.22 * state.shotFlashAlpha).toFixed(2)})`;
+      ctx.fill();
+    } else if (i % 2 === 1) {
+      ctx.beginPath();
+      ctx.roundRect(
+        tableX + rowPillInset,
+        rowY,
+        tableW - rowPillInset * 2,
+        rowH,
+        rowPillRadius,
+      );
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+      ctx.fill();
+    }
+
+    ctx.textBaseline = 'middle';
+
+    // Col 1: Shot label ('1ST', '#2', '#3', ...)
+    ctx.textAlign = 'left';
+    ctx.font = `700 ${subFontSize}px ${monoStack}`;
+    ctx.fillStyle = row.tone === 'first' ? '#0f172a' : '#94a3b8';
+    ctx.fillText(row.shotLabel, colLeftX, rowMidY);
+
+    // Col 2: Split duration ('2.27', '0.56', '1.16', ...)
+    ctx.textAlign = 'center';
+    ctx.font = `800 ${splitFontSize}px ${monoStack}`;
+    if (row.tone === 'first') {
+      ctx.fillStyle = '#0f172a';
+    } else if (row.tone === 'fast') {
+      ctx.fillStyle = '#22c55e';
+    } else if (row.tone === 'slow') {
+      ctx.fillStyle = '#f87171';
+    } else {
+      ctx.fillStyle = '#f8fafc';
+    }
+    ctx.fillText(row.splitText, colSplitCenterX, rowMidY);
+
+    // Col 3: Cumulative total time ('2.27', '2.83', '3.99', ...)
+    ctx.textAlign = 'right';
+    ctx.font = `${row.tone === 'first' ? 700 : 600} ${subFontSize}px ${monoStack}`;
+    ctx.fillStyle = row.tone === 'first' ? '#0f172a' : '#cbd5e1';
+    ctx.fillText(row.totalText, colTotalRightX, rowMidY);
+  }
+
+  ctx.restore();
 }
 
 function drawShotTimerHud(
@@ -466,6 +749,19 @@ function drawShotTimerHud(
   }
 
   ctx.restore();
+
+  if (spec.showSplits !== false) {
+    drawSplitsTableHud(
+      ctx,
+      outW,
+      outH,
+      unit,
+      state,
+      { x, y, width: cardW, height: cardH },
+      spec.position,
+      spec.splitsPosition ?? 'with-timer',
+    );
+  }
 }
 
 /**

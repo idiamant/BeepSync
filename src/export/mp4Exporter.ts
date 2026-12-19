@@ -496,6 +496,8 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
             ? {
                 analysis: gunshotAnalysis,
                 position: shotTimer.position,
+                showSplits: shotTimer.showSplits !== false,
+                splitsPosition: shotTimer.splitsPosition ?? 'with-timer',
                 tMain: mainTimestamps[i],
               }
             : null;

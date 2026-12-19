@@ -309,4 +309,55 @@ describe('Acoustic Gunshot Detector & Final Shot Timer Stop', () => {
     expect(post.formattedTime).toBe('1.90s');
     expect(post.shotCount).toBe(3);
   });
+
+  it('maintains a rolling last-4 FIFO Shot Splits table (appending newest at bottom, evicting oldest from top)', () => {
+    const analysis = {
+      beepTimeMain: 1.0,
+      shots: [
+        { time: 3.27, elapsedFromBeep: 2.27, split: 2.27, strength: 0.9 }, // 1ST: 2.27 / 2.27 ('first')
+        { time: 3.83, elapsedFromBeep: 2.83, split: 0.56, strength: 0.9 }, // #2:  0.56 / 2.83 ('fast')
+        { time: 4.99, elapsedFromBeep: 3.99, split: 1.16, strength: 0.9 }, // #3:  1.16 / 3.99 ('slow')
+        { time: 5.56, elapsedFromBeep: 4.56, split: 0.57, strength: 0.9 }, // #4:  0.57 / 4.56 ('normal')
+        { time: 5.80, elapsedFromBeep: 4.80, split: 0.24, strength: 1.0 }, // #5:  0.24 / 4.80 ('fast' - evicts 1ST!)
+        { time: 6.25, elapsedFromBeep: 5.25, split: 0.45, strength: 0.9 }, // #6:  0.45 / 5.25 ('normal' - evicts #2!)
+      ],
+      lastShotTime: 6.25,
+      finalElapsedSec: 5.25,
+    };
+
+    // Before 1st shot -> 0 rows
+    expect(computeShotTimerFrameState(2.0, analysis).visibleSplits).toEqual([]);
+
+    // After 2nd shot -> 2 rows: [1ST, #2]
+    const after2 = computeShotTimerFrameState(4.0, analysis).visibleSplits;
+    expect(after2.map((r) => r.shotLabel)).toEqual(['1ST', '#2']);
+    expect(after2[0].tone).toBe('first');
+    expect(after2[1].isLatest).toBe(true);
+
+    // After 4th shot -> 4 rows matching reference photo: [1ST (first), #2 (fast), #3 (slow), #4 (normal)]
+    const after4 = computeShotTimerFrameState(5.6, analysis).visibleSplits;
+    expect(after4.map((r) => [r.shotLabel, r.splitText, r.totalText, r.tone])).toEqual([
+      ['1ST', '2.27', '2.27', 'first'],
+      ['#2', '0.56', '2.83', 'fast'],
+      ['#3', '1.16', '3.99', 'slow'],
+      ['#4', '0.57', '4.56', 'normal'],
+    ]);
+
+    // After 5th shot -> 1ST evicted from top, #5 added at bottom: [#2, #3, #4, #5]
+    const after5 = computeShotTimerFrameState(5.9, analysis).visibleSplits;
+    expect(after5.map((r) => r.shotLabel)).toEqual(['#2', '#3', '#4', '#5']);
+    expect(after5[3]).toMatchObject({
+      shotLabel: '#5',
+      splitText: '0.24',
+      totalText: '4.80',
+      tone: 'fast',
+      isLatest: true,
+    });
+
+    // After 6th shot -> #2 evicted from top, #6 added at bottom: [#3, #4, #5, #6]
+    const after6 = computeShotTimerFrameState(7.0, analysis).visibleSplits;
+    expect(after6.map((r) => r.shotLabel)).toEqual(['#3', '#4', '#5', '#6']);
+    expect(after6[3].shotLabel).toBe('#6');
+    expect(after6[3].isLatest).toBe(true);
+  });
 });
