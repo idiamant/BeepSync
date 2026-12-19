@@ -80,7 +80,7 @@ export class StageController {
   private syncOffset = 0;
   private placement: OverlayPlacement;
   private logoPlacement: LogoPlacement;
-  private trim: TrimSettings = { mode: 'overlap-only', start: 0, end: 10, beepPreRoll: 0.5 };
+  private trim: TrimSettings = { mode: 'overlap-only', start: 0, end: 10, beepPreRoll: 2.0 };
   private interactiveHandlesEnabled = false;
   private audioMix: AudioMixSettings = {
     mainEnabled: true,

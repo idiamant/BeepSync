@@ -548,6 +548,76 @@ function fallbackPeakCandidate(pcm: Float32Array, sampleRate: number): BeepCandi
 }
 
 /**
+ * Detects the primary electronic start beep in a single video's mono PCM track (when no second
+ * Overlay video is uploaded), refining the beep onset at 0.5 ms envelope resolution.
+ */
+export function detectSingleVideoBeep(
+  pcmMain: Float32Array,
+  sampleRate: number,
+  options: BeepDetectOptions = {},
+): SyncResult {
+  const mainCandidates = detectBeepCandidates(pcmMain, sampleRate, options);
+  if (mainCandidates.length === 0) {
+    return {
+      beepTimeMain: 0,
+      beepTimeOverlay: 0,
+      syncOffset: 0,
+      frequencyHz: 0,
+      confidence: 0,
+      method: 'auto',
+      mainCandidates: [],
+      overlayCandidates: [],
+    };
+  }
+
+  const bestMain = mainCandidates[0];
+  const envRate = 2000;
+  const feat = buildBeepFeatureEnvelope(
+    pcmMain,
+    sampleRate,
+    bestMain.time,
+    0.22,
+    0.55,
+    bestMain.frequencyHz,
+    envRate,
+  );
+
+  let peakIdx = 0;
+  let peakVal = -1;
+  for (let i = 0; i < feat.env.length; i++) {
+    if (feat.env[i] > peakVal) {
+      peakVal = feat.env[i];
+      peakIdx = i;
+    }
+  }
+  let onsetIdx = peakIdx;
+  const thresh = peakVal * 0.25;
+  for (let i = peakIdx; i >= 0; i--) {
+    if (feat.env[i] <= thresh) {
+      onsetIdx = i;
+      break;
+    }
+  }
+
+  const refinedMainBeep = Math.max(
+    0,
+    Math.min(pcmMain.length / sampleRate, feat.startTime + onsetIdx / envRate),
+  );
+  const rawConf = Math.min(0.99, 0.45 + 0.54 * Math.min(1, bestMain.score / 12));
+
+  return {
+    beepTimeMain: refinedMainBeep,
+    beepTimeOverlay: 0,
+    syncOffset: 0,
+    frequencyHz: Math.round(bestMain.frequencyHz),
+    confidence: Number(rawConf.toFixed(2)),
+    method: 'auto',
+    mainCandidates,
+    overlayCandidates: [],
+  };
+}
+
+/**
  * Automatically detects the electronic beep in both Main and Overlay mono PCM tracks
  * (assumed to share `sampleRate`) and returns the high-precision sync result.
  */

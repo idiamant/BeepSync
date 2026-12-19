@@ -1,6 +1,7 @@
 import type { TrimMode, TrimSettings } from '../types';
 
 export const MIN_TRIM_DURATION = 0.2;
+export const DEFAULT_BEEP_PRE_ROLL_SEC = 2.0;
 
 export interface TimelineBounds {
   mainDuration: number;
@@ -8,6 +9,8 @@ export interface TimelineBounds {
   /** syncOffset = beepTimeMain - beepTimeOverlay */
   syncOffset: number;
   beepTimeMain: number;
+  /** Whether a second Overlay PiP video is loaded (defaults to true) */
+  hasOverlay?: boolean;
 }
 
 /**
@@ -42,7 +45,7 @@ export function computeTrimRangeForMode(
   current?: Partial<TrimSettings>,
 ): TrimSettings {
   const mainDur = Math.max(MIN_TRIM_DURATION, bounds.mainDuration);
-  const beepPreRoll = current?.beepPreRoll ?? 0.5;
+  const beepPreRoll = current?.beepPreRoll ?? DEFAULT_BEEP_PRE_ROLL_SEC;
   const win = getOverlayWindowOnMain(bounds);
 
   let start = 0;
@@ -55,7 +58,14 @@ export function computeTrimRangeForMode(
       break;
     }
     case 'overlap-only': {
-      if (win.hasOverlap) {
+      if (bounds.hasOverlay === false) {
+        // Single-video mode: trim start a few seconds before the detected beep
+        start =
+          bounds.beepTimeMain > 0
+            ? Math.max(0, Math.min(mainDur - MIN_TRIM_DURATION, bounds.beepTimeMain - beepPreRoll))
+            : 0;
+        end = mainDur;
+      } else if (win.hasOverlap) {
         start = win.overlapStart;
         end = win.overlapEnd;
       } else {

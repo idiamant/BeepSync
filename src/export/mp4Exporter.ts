@@ -146,7 +146,7 @@ function disposeInputSafe(inp: Input): void {
 
 export interface ExportJobOptions {
   mainClip: VideoClipInfo;
-  overlayClip: VideoClipInfo;
+  overlayClip?: VideoClipInfo | null;
   syncOffset: number;
   beepTimeMain?: number;
   placement: OverlayPlacement;
@@ -248,12 +248,13 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
     gunshotAnalysis = detectGunshotsOnTimeline({
       mainPcm: mainClip.pcmMono,
       mainSampleRate: mainClip.sampleRate,
-      overlayPcm: overlayClip.pcmMono,
-      overlaySampleRate: overlayClip.sampleRate,
+      overlayPcm: overlayClip?.pcmMono ?? null,
+      overlaySampleRate: overlayClip?.sampleRate ?? 48000,
       syncOffset,
       beepTimeMain,
       endTimeMain: Math.min(mainClip.duration, trim.end),
-      preferOverlayAudio: !audioMix.mainEnabled && audioMix.overlayEnabled,
+      preferOverlayAudio:
+        Boolean(overlayClip) && !audioMix.mainEnabled && audioMix.overlayEnabled,
       sensitivity: shotTimer.sensitivity ?? 'normal',
     });
   }
@@ -264,7 +265,7 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
   // inside the mux attempt so uncompressed audio does not stay pinned in RAM during video encoding.
   const wantAudio =
     (audioMix.mainEnabled && audioMix.mainVolume > 0.001) ||
-    (audioMix.overlayEnabled && audioMix.overlayVolume > 0.001);
+    (Boolean(overlayClip) && audioMix.overlayEnabled && audioMix.overlayVolume > 0.001);
 
   let selectedAudioCodec: 'aac' | 'mp3' | null = null;
   if (wantAudio) {
@@ -294,26 +295,37 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
     const tMain = Math.min(mainClip.duration, Math.max(0, trim.start + i * frameDuration));
     mainTimestamps[i] = tMain;
 
-    const tOv = getOverlayTimeAtMainTime(tMain, syncOffset, overlayClip.duration);
-    if (tOv !== null) {
-      activeOverlayFrames[i] = 1;
-      overlayTimestamps.push(tOv);
+    if (overlayClip) {
+      const tOv = getOverlayTimeAtMainTime(tMain, syncOffset, overlayClip.duration);
+      if (tOv !== null) {
+        activeOverlayFrames[i] = 1;
+        overlayTimestamps.push(tOv);
+      }
     }
   }
 
-  const overlayAspect = overlayClip.width / Math.max(1, overlayClip.height);
-  const estOverlayWidth = Math.min(
-    overlayClip.width,
-    Math.max(160, Math.ceil(outW * placement.widthRatio * 1.15)),
-  );
+  const overlayAspect = overlayClip
+    ? overlayClip.width / Math.max(1, overlayClip.height)
+    : 16 / 9;
+  const estOverlayWidth = overlayClip
+    ? Math.min(
+        overlayClip.width,
+        Math.max(160, Math.ceil(outW * placement.widthRatio * 1.15)),
+      )
+    : 160;
   const enableToneMap = options.toneMapHdr !== false;
 
+  const effectiveLogoPlacement: LogoPlacement | undefined =
+    logoPlacement && !overlayClip && logoPlacement.anchor === 'overlay'
+      ? { ...logoPlacement, anchor: 'main' }
+      : logoPlacement;
+
   const logoRenderSpec: LogoRenderSpec | null =
-    logoClip && logoPlacement
+    logoClip && effectiveLogoPlacement
       ? {
           source: logoClip.image,
           aspect: logoClip.width / Math.max(1, logoClip.height),
-          placement: logoPlacement,
+          placement: effectiveLogoPlacement,
         }
       : null;
 
@@ -360,10 +372,12 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
       formats: ALL_FORMATS,
       source: new BlobSource(mainClip.file),
     });
-    const overlayInput = new Input({
-      formats: ALL_FORMATS,
-      source: new BlobSource(overlayClip.file),
-    });
+    const overlayInput = overlayClip
+      ? new Input({
+          formats: ALL_FORMATS,
+          source: new BlobSource(overlayClip.file),
+        })
+      : null;
 
     type FrameYield = { canvas: HTMLCanvasElement | OffscreenCanvas; timestamp: number } | null;
     let mainIter: AsyncGenerator<FrameYield, void, unknown> | null = null;
@@ -373,16 +387,23 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
     try {
       const [mainVideoTrack, overlayVideoTrack] = await Promise.all([
         mainInput.getPrimaryVideoTrack(),
-        overlayInput.getPrimaryVideoTrack(),
+        overlayInput ? overlayInput.getPrimaryVideoTrack() : Promise.resolve(null),
       ]);
 
-      if (!mainVideoTrack || !overlayVideoTrack) {
-        throw new Error('Both files must contain a decodable video track.');
+      if (!mainVideoTrack || (overlayClip && !overlayVideoTrack)) {
+        throw new Error('Video file must contain a decodable video track.');
       }
 
       const [mainHdrInfo, overlayHdrInfo] = await Promise.all([
         isVideoTrackHdrOrDolbyVision(mainVideoTrack, mainClip.file),
-        isVideoTrackHdrOrDolbyVision(overlayVideoTrack, overlayClip.file),
+        overlayClip && overlayVideoTrack
+          ? isVideoTrackHdrOrDolbyVision(overlayVideoTrack, overlayClip.file)
+          : Promise.resolve({
+              isHdr: false,
+              isDolbyVision: false,
+              transfer: null,
+              primaries: null,
+            }),
       ]);
 
       await output.start();
@@ -395,11 +416,11 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
           renderedFrames: 0,
           totalFrames,
           fps: 0,
-          message: 'Mixing synchronized audio tracks…',
+          message: overlayClip ? 'Mixing synchronized audio tracks…' : 'Preparing audio track…',
         });
         let mixedAudioBuffer: AudioBuffer | null = await renderMixedAudioForExport({
           mainFile: mainClip.file,
-          overlayFile: overlayClip.file,
+          overlayFile: overlayClip?.file ?? null,
           syncOffset,
           trimStart: trim.start,
           trimEnd: trim.end,
@@ -437,7 +458,7 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
             }).canvasesAtTimestamps(mainTimestamps, { verifyKeyPackets: true });
 
       overlayIter =
-        overlayTimestamps.length === 0
+        !overlayVideoTrack || overlayTimestamps.length === 0
           ? null
           : enableToneMap && overlayHdrInfo.isHdr
             ? createHdrToneMappedCanvasIterator(overlayVideoTrack, overlayTimestamps, {
@@ -575,7 +596,7 @@ export async function exportCombinedMp4(options: ExportJobOptions): Promise<Expo
       compositeCanvas.width = 1;
       compositeCanvas.height = 1;
       disposeInputSafe(mainInput);
-      disposeInputSafe(overlayInput);
+      if (overlayInput) disposeInputSafe(overlayInput);
     }
   };
 

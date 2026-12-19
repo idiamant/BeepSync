@@ -1,5 +1,9 @@
 import { playSyncVerificationWindow } from './audio/audioMixer';
-import { snapBeepNearTimestamp, synchronizeByBeep } from './audio/beepSync';
+import {
+  detectSingleVideoBeep,
+  snapBeepNearTimestamp,
+  synchronizeByBeep,
+} from './audio/beepSync';
 import { loadVideoClipInfo } from './audio/mediaLoader';
 import { exportCombinedMp4 } from './export/mp4Exporter';
 import {
@@ -75,7 +79,7 @@ function createDefaultTrimSettings(): TrimSettings {
     mode: 'overlap-only',
     start: 0,
     end: 0,
-    beepPreRoll: 0.5,
+    beepPreRoll: 2.0,
   };
 }
 
@@ -315,12 +319,18 @@ function formatTrimModeDisplay(mode: TrimMode): string {
 }
 
 function updateExportSummaryText(): void {
-  const pipPart = `PiP ${Math.round(placement.widthRatio * 100)}% ${formatPresetDisplay(activeOverlayPreset)}`;
+  const isSingleVideo = Boolean(mainClip && !overlayClip);
+  const pipPart = isSingleVideo
+    ? 'Single Video (No PiP)'
+    : `PiP ${Math.round(placement.widthRatio * 100)}% ${formatPresetDisplay(activeOverlayPreset)}`;
   const logoPart =
     logoMode === 'none'
       ? 'No Logo'
       : `Logo ${formatPresetDisplay(activeLogoPreset)}`;
-  const trimPart = formatTrimModeDisplay(trimSettings.mode);
+  const trimPart =
+    isSingleVideo && (trimSettings.mode === 'overlap-only' || trimSettings.mode === 'from-beep')
+      ? 'Trim From Beep'
+      : formatTrimModeDisplay(trimSettings.mode);
   const timerPart = chkShotTimer.checked
     ? chkSplitsTable.checked
       ? 'Timer, Shots & Splits ON'
@@ -415,17 +425,18 @@ const timeline = new WaveformTimeline(timelineCanvas, {
     schedulePersistSettings();
   },
   onManualPickBeep: (target, approxClipTime) => {
-    if (!mainClip || !overlayClip || !syncResult) return;
+    if (!mainClip || !syncResult) return;
     if (target === 'main' && mainClip.pcmMono) {
       const snapped = snapBeepNearTimestamp(mainClip.pcmMono, mainClip.sampleRate, approxClipTime);
       syncResult = {
         ...syncResult,
         beepTimeMain: snapped.time,
-        syncOffset: snapped.time - syncResult.beepTimeOverlay,
+        syncOffset: overlayClip ? snapped.time - syncResult.beepTimeOverlay : 0,
         frequencyHz: snapped.frequencyHz,
+        confidence: Math.max(syncResult.confidence, 0.9),
         method: 'manual',
       };
-    } else if (target === 'overlay' && overlayClip.pcmMono) {
+    } else if (target === 'overlay' && overlayClip?.pcmMono) {
       const snapped = snapBeepNearTimestamp(
         overlayClip.pcmMono,
         overlayClip.sampleRate,
@@ -438,6 +449,8 @@ const timeline = new WaveformTimeline(timelineCanvas, {
         frequencyHz: snapped.frequencyHz,
         method: 'manual',
       };
+    } else {
+      return;
     }
     setPickMode('none');
     applyUpdatedSync(true);
@@ -521,8 +534,9 @@ function getTimelineBounds() {
   return {
     mainDuration: mainClip?.duration ?? 10,
     overlayDuration: overlayClip?.duration ?? 10,
-    syncOffset: syncResult?.syncOffset ?? 0,
+    syncOffset: overlayClip ? (syncResult?.syncOffset ?? 0) : 0,
     beepTimeMain: syncResult?.beepTimeMain ?? 0,
+    hasOverlay: Boolean(overlayClip),
   };
 }
 
@@ -709,7 +723,32 @@ function resampleMonoLinear(pcm: Float32Array, fromRate: number, toRate: number)
 }
 
 function runAutoBeepSync(): void {
-  if (!mainClip || !overlayClip) return;
+  if (!mainClip) return;
+
+  // Single-video mode (only Main Video uploaded): detect beep on Main and trim start pre-beep
+  if (!overlayClip) {
+    if (!mainClip.pcmMono) {
+      syncResult = {
+        beepTimeMain: 0,
+        beepTimeOverlay: 0,
+        syncOffset: 0,
+        frequencyHz: 0,
+        confidence: 0,
+        method: 'manual',
+        mainCandidates: [],
+        overlayCandidates: [],
+      };
+      applyUpdatedSync(false);
+      showError(
+        'Main video does not have an audio track — starting at 0.00s. You can still set custom trim timestamps.',
+      );
+      return;
+    }
+
+    syncResult = detectSingleVideoBeep(mainClip.pcmMono, mainClip.sampleRate);
+    applyUpdatedSync(true);
+    return;
+  }
 
   if (!mainClip.pcmMono || !overlayClip.pcmMono) {
     syncResult = {
@@ -741,18 +780,49 @@ function runAutoBeepSync(): void {
 }
 
 function syncToolbarControlsState(): void {
+  const hasMain = Boolean(mainClip);
   const hasBoth = Boolean(mainClip && overlayClip);
-  btnPlay.disabled = !mainClip;
+  btnPlay.disabled = !hasMain;
   btnSwapClips.disabled = !hasBoth;
-  btnExport.disabled = !hasBoth;
-  btnJumpBeep.disabled = !hasBoth;
+  btnExport.disabled = !hasMain;
+  btnExport.textContent =
+    hasMain && !overlayClip ? 'Export Video MP4' : 'Export Combined MP4';
+  btnJumpBeep.disabled = !hasMain;
   btnVerifyBeep.disabled = !hasBoth;
-  btnPickMainBeep.disabled = !hasBoth;
+  btnPickMainBeep.disabled = !hasMain;
   btnPickOverlayBeep.disabled = !hasBoth;
-  btnResync.disabled = !hasBoth;
-  inputTrimStart.disabled = !mainClip;
-  inputTrimEnd.disabled = !mainClip;
+  btnResync.disabled = !hasMain;
+  inputTrimStart.disabled = !hasMain;
+  inputTrimEnd.disabled = !hasMain;
   for (const b of nudgeButtons) b.disabled = !hasBoth;
+
+  const overlayAnchorOption = selectLogoAnchor.querySelector<HTMLOptionElement>(
+    'option[value="overlay"]',
+  );
+  if (overlayAnchorOption) {
+    overlayAnchorOption.disabled = !overlayClip;
+  }
+  if (!overlayClip && logoPlacement.anchor === 'overlay') {
+    logoPlacement = { ...logoPlacement, anchor: 'main', widthRatio: 0.4 };
+    selectLogoAnchor.value = 'main';
+    sliderLogoSize.value = '40';
+    valLogoSize.textContent = '40%';
+    syncRangeInputCssVars(sliderLogoSize);
+    if (logoClip && activeLogoPreset) {
+      logoPlacement = applyLogoPreset(
+        activeLogoPreset,
+        stageCanvas.width,
+        stageCanvas.height,
+        stage.getOverlayAspect(),
+        placement,
+        stage.getLogoAspect(),
+        logoPlacement,
+      );
+    }
+    stage.setLogoPlacement(logoPlacement);
+  }
+
+  updateExportSummaryText();
   updateStartOverButtonState();
 }
 
@@ -789,19 +859,15 @@ function onClipsUpdated(autoSnapCorner: boolean): void {
 
   syncToolbarControlsState();
 
-  if (mainClip && overlayClip) {
+  if (mainClip) {
     runAutoBeepSync();
-  } else if (mainClip) {
-    trimSettings = computeTrimRangeForMode(trimSettings.mode, getTimelineBounds(), trimSettings);
-    refreshTrimUI();
-    timeline.setState({ mainClip, overlayClip, sync: null, trim: trimSettings });
   }
 }
 
 function applyUpdatedSync(seekToBeepPreview: boolean): void {
-  if (!syncResult || !mainClip || !overlayClip) return;
+  if (!syncResult || !mainClip) return;
 
-  stage.setSyncOffset(syncResult.syncOffset);
+  stage.setSyncOffset(overlayClip ? syncResult.syncOffset : 0);
 
   if (trimSettings.mode !== 'custom') {
     trimSettings = computeTrimRangeForMode(trimSettings.mode, getTimelineBounds(), trimSettings);
@@ -809,14 +875,25 @@ function applyUpdatedSync(seekToBeepPreview: boolean): void {
     trimSettings = computeTrimRangeForMode('custom', getTimelineBounds(), trimSettings);
   }
 
-  const sign = syncResult.syncOffset >= 0 ? '+' : '-';
-  const absOff = Math.abs(syncResult.syncOffset).toFixed(3);
-  const confPct = Math.round(syncResult.confidence * 100);
+  if (overlayClip) {
+    const sign = syncResult.syncOffset >= 0 ? '+' : '-';
+    const absOff = Math.abs(syncResult.syncOffset).toFixed(3);
+    const confPct = Math.round(syncResult.confidence * 100);
 
-  syncBadge.classList.add('synced');
-  syncBadge.textContent =
-    syncResult.method === 'auto' ? `Synced (${confPct}% match)` : 'Manual Sync';
-  syncDetail.textContent = `Main beep @ ${syncResult.beepTimeMain.toFixed(3)}s · Overlay beep @ ${syncResult.beepTimeOverlay.toFixed(3)}s · Offset Δt = ${sign}${absOff}s (${syncResult.frequencyHz} Hz)`;
+    syncBadge.classList.add('synced');
+    syncBadge.textContent =
+      syncResult.method === 'auto' ? `Synced (${confPct}% match)` : 'Manual Sync';
+    syncDetail.textContent = `Main beep @ ${syncResult.beepTimeMain.toFixed(3)}s · Overlay beep @ ${syncResult.beepTimeOverlay.toFixed(3)}s · Offset Δt = ${sign}${absOff}s (${syncResult.frequencyHz} Hz)`;
+  } else if (syncResult.confidence > 0 || syncResult.method === 'manual') {
+    syncBadge.classList.add('synced');
+    syncBadge.textContent = syncResult.method === 'auto' ? 'Beep Detected' : 'Manual Beep';
+    syncDetail.textContent = `Main beep @ ${syncResult.beepTimeMain.toFixed(3)}s (${syncResult.frequencyHz} Hz) · Start trimmed to ${formatTimestamp(trimSettings.start, false)} (add Overlay PiP anytime)`;
+  } else {
+    syncBadge.classList.remove('synced');
+    syncBadge.textContent = 'No Beep Found';
+    syncDetail.textContent =
+      'No electronic beep detected — starting at 00:00 (or pick beep manually in Advanced Settings).';
+  }
 
   refreshTrimUI();
   timeline.setState({
@@ -827,7 +904,7 @@ function applyUpdatedSync(seekToBeepPreview: boolean): void {
   });
 
   if (seekToBeepPreview) {
-    stage.seek(syncResult.beepTimeMain);
+    stage.seek(syncResult.beepTimeMain > 0 ? syncResult.beepTimeMain : trimSettings.start);
   }
 }
 
@@ -950,11 +1027,12 @@ async function resetWorkspaceToDefaults(announceReset = true): Promise<void> {
     nameMain.textContent = 'Drop video file or browse…';
     metaMain.textContent = 'Background canvas & timeline';
     nameOverlay.textContent = 'Drop video file or browse…';
-    metaOverlay.textContent = 'Placed on top & synced by beep';
+    metaOverlay.textContent = 'Optional second angle · synced by beep';
 
     syncBadge.classList.remove('synced');
     syncBadge.textContent = 'Waiting for clips';
-    syncDetail.textContent = 'Upload both videos to automatically align their electronic beep.';
+    syncDetail.textContent =
+      'Upload a Main video (plus an optional Overlay PiP video) to detect the start beep automatically.';
     timeReadout.textContent = '00:00.000 / 00:00.000';
 
     activeOverlayPreset = DEFAULT_OVERLAY_PRESET;
@@ -1444,9 +1522,9 @@ chkShotTimer.addEventListener('change', () => {
   schedulePersistSettings();
 });
 
-// Export Combined MP4
+// Export Combined / Single-Video MP4
 btnExport.addEventListener('click', async () => {
-  if (!mainClip || !overlayClip) return;
+  if (!mainClip) return;
 
   activeBeepCheckStop?.();
   activeBeepCheckStop = null;
@@ -1502,7 +1580,7 @@ btnExport.addEventListener('click', async () => {
     });
 
     const baseMain = mainClip.name.replace(/\.[^.]+$/, '');
-    const outFileName = `${baseMain}-synced.mp4`;
+    const outFileName = overlayClip ? `${baseMain}-synced.mp4` : `${baseMain}-beepsync.mp4`;
     const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
 
     let shotSummary = '';
@@ -1514,7 +1592,7 @@ btnExport.addEventListener('click', async () => {
           : ' · 0 shots detected';
     }
 
-    const readyMessage = `Combined MP4 ready (${sizeMb} MB)${shotSummary}`;
+    const readyMessage = `${overlayClip ? 'Combined' : 'Exported'} MP4 ready (${sizeMb} MB)${shotSummary}`;
     presentExportedMp4Blob(blob, outFileName, readyMessage);
 
     // Persist generated MP4 in IndexedDB so switching apps on mobile never loses the finished video
@@ -1539,7 +1617,7 @@ btnExport.addEventListener('click', async () => {
     exportFloatingPct.textContent = '';
     stage.resumeAfterExport();
     exportProgressBox.hidden = true;
-    btnExport.disabled = !(mainClip && overlayClip);
+    btnExport.disabled = !mainClip;
     exportAbortController = null;
     updateStartOverButtonState();
   }
@@ -1743,7 +1821,7 @@ async function bootStudioSession(): Promise<void> {
 
     syncToolbarControlsState();
 
-    if (mainClip && overlayClip) {
+    if (mainClip) {
       if (saved.settings?.syncResult) {
         syncResult = saved.settings.syncResult;
         applyUpdatedSync(false);
@@ -1752,10 +1830,6 @@ async function bootStudioSession(): Promise<void> {
       }
       const targetTime = saved.settings?.playheadTime ?? syncResult?.beepTimeMain ?? 0;
       stage.seek(targetTime);
-    } else if (mainClip) {
-      refreshTrimUI();
-      timeline.setState({ mainClip, overlayClip: null, sync: null, trim: trimSettings });
-      stage.seek(saved.settings?.playheadTime ?? 0);
     }
 
     if (saved.exportedMp4) {
@@ -1767,8 +1841,9 @@ async function bootStudioSession(): Promise<void> {
     }
 
     if (wasInterruptedMidExport) {
+      const exportBtnName = overlayClip ? 'Export Combined MP4' : 'Export Video MP4';
       showError(
-        'The page reloaded before the previous export finished. Your videos and settings were restored — tap Export Combined MP4 to run again (or try 720p Fast Share for large 4K clips on mobile).',
+        `The page reloaded before the previous export finished. Your videos and settings were restored — tap ${exportBtnName} to run again (or try 720p Fast Share for large 4K clips on mobile).`,
       );
     }
 

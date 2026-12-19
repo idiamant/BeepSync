@@ -17,7 +17,7 @@ export class WaveformTimeline {
   private mainClip: VideoClipInfo | null = null;
   private overlayClip: VideoClipInfo | null = null;
   private sync: SyncResult | null = null;
-  private trim: TrimSettings = { mode: 'overlap-only', start: 0, end: 10, beepPreRoll: 0.5 };
+  private trim: TrimSettings = { mode: 'overlap-only', start: 0, end: 10, beepPreRoll: 2.0 };
   private currentTime = 0;
   private pickTarget: PickBeepTarget = 'none';
 
@@ -266,6 +266,17 @@ export class WaveformTimeline {
           isDark ? '#34d399' : '#059669',
         );
       }
+    } else {
+      ctx.save();
+      ctx.fillStyle = textMuted;
+      ctx.font = '500 11.5px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        'Optional: Upload 2. Overlay Video (PiP) to combine a second camera angle',
+        padL + plotW * 0.5,
+        lane2Y + laneH * 0.5,
+      );
+      ctx.restore();
     }
 
     // Dim trimmed-out regions outside [trim.start, trim.end]

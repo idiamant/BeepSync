@@ -327,7 +327,7 @@ export async function playSyncVerificationWindow(options: {
  */
 export async function renderMixedAudioForExport(options: {
   mainFile: File;
-  overlayFile: File;
+  overlayFile?: File | null;
   syncOffset: number;
   trimStart: number;
   trimEnd: number;
@@ -337,7 +337,8 @@ export async function renderMixedAudioForExport(options: {
   const { mix, trimStart, trimEnd, syncOffset } = options;
   const exportDuration = Math.max(0.05, trimEnd - trimStart);
   const wantMain = mix.mainEnabled && mix.mainVolume > 0.001;
-  const wantOverlay = mix.overlayEnabled && mix.overlayVolume > 0.001;
+  const wantOverlay =
+    Boolean(options.overlayFile) && mix.overlayEnabled && mix.overlayVolume > 0.001;
 
   if (!wantMain && !wantOverlay) {
     return null;
@@ -345,7 +346,9 @@ export async function renderMixedAudioForExport(options: {
 
   const [mainBuf, overlayBuf] = await Promise.all([
     wantMain ? decodeAudioBufferCached(options.mainFile) : Promise.resolve(null),
-    wantOverlay ? decodeAudioBufferCached(options.overlayFile) : Promise.resolve(null),
+    wantOverlay && options.overlayFile
+      ? decodeAudioBufferCached(options.overlayFile)
+      : Promise.resolve(null),
   ]);
 
   if (!mainBuf && !overlayBuf) {

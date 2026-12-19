@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { detectBeepCandidates, synchronizeByBeep } from '../src/audio/beepSync';
+import {
+  detectBeepCandidates,
+  detectSingleVideoBeep,
+  synchronizeByBeep,
+} from '../src/audio/beepSync';
 import {
   computeTrimRangeForMode,
   formatTimestamp,
@@ -178,6 +182,36 @@ describe('Electronic Beep Synchronization', () => {
     const sync = synchronizeByBeep(mainPcm, overlayPcm, sampleRate);
     expect(Math.abs(sync.syncOffset - (1.8 - 1.1))).toBeLessThan(0.003);
     expect(Math.abs(sync.frequencyHz - 1850)).toBeLessThan(60);
+  });
+
+  it('detects the start beep accurately on a single Main video without an Overlay video', () => {
+    const singleMainPcm = createSyntheticClip({
+      durationSec: 8.0,
+      sampleRate,
+      beepTimeSec: 3.42,
+      beepDurationSec: 0.14,
+      beepFreqHz: 2950,
+      beepAmp: 0.35,
+      noiseAmp: 0.1,
+      seed: 77,
+      distractorClapTimeSec: 1.15,
+      continuousHumHz: 950,
+    });
+
+    const singleSync = detectSingleVideoBeep(singleMainPcm, sampleRate);
+    expect(singleSync.method).toBe('auto');
+    expect(singleSync.syncOffset).toBe(0);
+    expect(Math.abs(singleSync.beepTimeMain - 3.42)).toBeLessThan(0.01);
+    expect(Math.abs(singleSync.frequencyHz - 2950)).toBeLessThan(60);
+    expect(singleSync.confidence).toBeGreaterThan(0.5);
+  });
+
+  it('falls back cleanly to 0s when a single Main video contains no electronic beep', () => {
+    const silentPcm = new Float32Array(sampleRate * 3);
+    const singleSync = detectSingleVideoBeep(silentPcm, sampleRate);
+    expect(singleSync.beepTimeMain).toBe(0);
+    expect(singleSync.confidence).toBe(0);
+    expect(singleSync.syncOffset).toBe(0);
   });
 });
 
